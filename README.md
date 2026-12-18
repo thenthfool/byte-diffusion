@@ -8,7 +8,7 @@ Everything essential is in [byte_diffusion.py](byte_diffusion.py). The diffusion
 
 [**Byte Diffusion from First Principles (PDF)**](docs/byte-diffusion-theory.pdf) derives the training objective, explains sampling with worked examples, and writes out the encoder, mixers, and decoder mathematically. [Editable LaTeX source](docs/byte-diffusion-theory.tex).
 
-[**Implementation blueprint (PDF)**](figures/architecture-blueprint.pdf) is a zoomable, single-page reimplementation guide with tensor shapes, default configuration, every encoder and decoder operation, both latent mixers, and the training and sampling algorithms. [High-resolution PNG](figures/architecture-blueprint.png) · [Editable TikZ source](figures/architecture-blueprint.tex).
+[**Implementation blueprint (PDF)**](figures/architecture-blueprint.pdf) has two sheets. Tensor flow and skip connections are on the first, exact mixer equations and training/sampling algorithms on the second. [Architecture PNG](figures/architecture-blueprint.png) · [Operators PNG](figures/architecture-operators.png) · [Editable TikZ source](figures/architecture-blueprint.tex).
 
 ![Byte Diffusion combines a dyadic encoder and skip-connected decoder with masked training and random-order generation.](figures/byte-diffusion.png)
 
@@ -142,6 +142,8 @@ The coarse contextual vector is normalized and linearly expanded into its childr
 ```math
 [d_{2i}^{(\ell)};d_{2i+1}^{(\ell)}]=[h_{2i}^{(\ell)};h_{2i+1}^{(\ell)}]+\mathrm{GELU}\left(W^\downarrow_\ell d_i^{(\ell+1)}+b^\downarrow_\ell\right).
 ```
+
+The skip is an **elementwise addition** of two tensors with the same shape and aligned byte positions. The encoder saves the local features $h^{(\ell)}$ before merging them into their parent. The decoder expands coarse context back to that scale and adds the saved features, keeping the local feature width fixed. For a masked byte, those features derive from the mask embedding, positional information, and any visible local neighbors. This lets the output use fine local cues alongside information from distant patches. The complete operation is illustrated in the [tensor-flow diagram](figures/architecture-blueprint.png).
 
 After local pair attention and layer normalization, a linear head produces logits $o_i\in\mathbb{R}^{256}$. The predicted byte probability is $p_\theta(x_i=b\mid z_M)=\mathrm{softmax}(o_i)_b$. Substituting these predictions into the training objective in Section 1 gives the end-to-end loss
 
