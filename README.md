@@ -42,7 +42,9 @@ Let $x \in \{0,\ldots,255\}^T$ be a clean sequence of $T$ bytes. Let $M$ be a se
 
 Training has two random choices. Draw $k$ uniformly from $\{1,\ldots,T\}$, then choose a uniformly random set $M$ of $k$ positions. Predict every missing byte and average its cross-entropy.
 
-$$\mathcal L_\theta(x) = \mathbb E_{k,M}\left[\frac{1}{k}\sum_{i\in M}-\log p_\theta(x_i\mid z_M)\right].$$
+```math
+\mathcal{L}_\theta(x) = \mathbb{E}_{k,M}\left[\frac{1}{k}\sum_{i\in M}-\log p_\theta(x_i\mid z_M)\right].
+```
 
 This is what `corrupt()` and `diffusion_loss()` implement. Each training example has equal weight regardless of how many of its bytes are hidden.
 
@@ -50,13 +52,17 @@ This is what `corrupt()` and `diffusion_loss()` implement. Each training example
 
 In the continuous-time absorbing-mask process, each byte is replaced by `MASK` independently with probability $t\in[0,1]$. The state begins clean at $t=0$ and becomes fully masked at $t=1$. The time-independent masked-diffusion negative ELBO per byte is
 
-$$\mathbb E_{t,M}\left[\frac{1}{Tt}\sum_{i\in M}-\log p_\theta(x_i\mid z_M)\right],\quad t\sim\mathrm{Uniform}(0,1).$$
+```math
+\mathbb{E}_{t,M}\left[\frac{1}{Tt}\sum_{i\in M}-\log p_\theta(x_i\mid z_M)\right],\qquad t\sim\mathrm{Uniform}(0,1).
+```
 
 A denoiser can omit time conditioning. Given any particular corrupted string, all compatible clean strings have the same corruption likelihood $t^k(1-t)^{T-k}$. This factor cancels when computing the conditional distribution of the missing bytes.
 
 For a particular nonempty mask set of size $k$, integrate its probability times the loss weight:
 
-$$\int_0^1 t^{k-1}(1-t)^{T-k}\,dt = \frac{(k-1)!(T-k)!}{T!} = \frac{1}{k\binom{T}{k}}.$$
+```math
+\int_0^1 t^{k-1}(1-t)^{T-k}\,dt = \frac{(k-1)!(T-k)!}{T!} = \frac{1}{k\binom{T}{k}}.
+```
 
 Substitution gives exactly the first objective. The continuous noise level and its reciprocal weight disappear from the implementation. This derivation is closely related to [Autoregressive Diffusion Models](https://arxiv.org/abs/2110.02037), [RADD](https://arxiv.org/abs/2406.03736), and [MDLM](https://arxiv.org/abs/2406.07524).
 
@@ -66,15 +72,19 @@ Start with a string of unknown bytes, optionally fixing any subset of positions.
 
 This gives a normalized sequence distribution through the chain rule. For a generation order $\pi$, its probability is
 
-$$p_\theta^\pi(x) = \prod_{j=1}^T p_\theta(x_{\pi_j}\mid x_{\pi_{<j}}).$$
+```math
+p_\theta^\pi(x) = \prod_{j=1}^T p_\theta(x_{\pi_j}\mid x_{\pi_1},\ldots,x_{\pi_{j-1}}).
+```
 
-A uniformly random generation order has expected negative log-likelihood per byte equal to $\mathcal L_\theta(x)$. At each stage, the remaining mask set is uniform given its size, and the next byte is uniform within that set. Thus the mask loss averages over the possible next positions. Jensen's inequality also makes this expected loss an upper bound on the negative log-likelihood per byte of the mixture over orders.
+A uniformly random generation order has expected negative log-likelihood per byte equal to $\mathcal{L}_\theta(x)$. At each stage, the remaining mask set is uniform given its size, and the next byte is uniform within that set. Thus the mask loss averages over the possible next positions. Jensen's inequality also makes this expected loss an upper bound on the negative log-likelihood per byte of the mixture over orders.
 
 ### Parallel sampling
 
 With `sample(model, initial, steps=32)`, assign every missing position a uniformly random reveal round from 32 possibilities. This has the same reveal-time law as the absorbing reverse process: with $r$ rounds remaining, each still-hidden byte has probability $1/r$ of being revealed now. The selected values are drawn from the model's conditional marginals in parallel.
 
 Consider a distribution with equal probability of `AA` and `BB`. Each byte marginal assigns equal probability to A and B. Drawing both independently produces a valid pair only half the time. Revealing either one first determines the other. The [tests](tests/test_byte_diffusion.py) exercise this example and verify the loss identity by summing over every reveal order of a three-byte sequence.
+
+![With a distribution containing only AA and BB, parallel independent predictions give four possible pairs, while revealing one byte first makes the other certain.](figures/random-order-reveal.png)
 
 The number of reveal rounds controls the trade-off between parallelism and representing dependencies. At the default temperature of 1, sequential sampling exactly follows the learned conditionals for the chosen order. Parallel sampling uses a factorized approximation when a round reveals several bytes together.
 
@@ -99,7 +109,9 @@ For a patch size $P=2^L$, a representation at level $\ell$ summarizes an aligned
 
 Let $h_i^{(0)}$ be the local byte representations computed from the corrupted input. An intermediate merge is
 
-$$h_i^{(\ell+1)}=\operatorname{GELU}\!\left(W^\uparrow_\ell[h_{2i}^{(\ell)};h_{2i+1}^{(\ell)}]+b^\uparrow_\ell\right).$$
+```math
+h_i^{(\ell+1)}=\mathrm{GELU}\left(W^\uparrow_\ell[h_{2i}^{(\ell)};h_{2i+1}^{(\ell)}]+b^\uparrow_\ell\right).
+```
 
 The final linear merge produces one latent vector $r_j$ per patch. The **latent mixer** maps this sequence of coarse vectors to contextual vectors $c_j$, allowing information to travel between patches.
 
@@ -107,11 +119,15 @@ The final linear merge produces one latent vector $r_j$ per patch. The **latent 
 
 The attention version uses pre-normalized transformer blocks. For one attention head, the projected queries, keys, and values satisfy
 
-$$\operatorname{Attention}(Q,K,V)=\operatorname{softmax}\!\left(\frac{QK^\top}{\sqrt{d_h}}\right)V.$$
+```math
+\mathrm{Attention}(Q,K,V)=\mathrm{softmax}\left(\frac{QK^\top}{\sqrt{d_h}}\right)V.
+```
 
 The attention is bidirectional. The implementation combines multiple heads with residual connections and a feed-forward network. The recurrent version computes forward and backward GRU sweeps,
 
-$$g_j^\rightarrow=\operatorname{GRU}_\rightarrow(r_j,g_{j-1}^\rightarrow),\qquad g_j^\leftarrow=\operatorname{GRU}_\leftarrow(r_j,g_{j+1}^\leftarrow).$$
+```math
+g_j^\rightarrow=\mathrm{GRU}_\rightarrow(r_j,g_{j-1}^\rightarrow),\qquad g_j^\leftarrow=\mathrm{GRU}_\leftarrow(r_j,g_{j+1}^\leftarrow).
+```
 
 For stacked GRUs, subsequent layers consume the concatenated directional states of the previous layer. The final recurrent mixer output is $c_j=r_j+[g_j^\rightarrow;g_j^\leftarrow]$, using the top-layer states.
 
@@ -119,15 +135,19 @@ For stacked GRUs, subsequent layers consume the concatenated directional states 
 
 The coarse contextual vector is normalized and linearly expanded into its children, adding the matching encoder representations. An intermediate expansion takes a contextual parent $d_i^{(\ell+1)}$ back to two local children:
 
-$$[d_{2i}^{(\ell)};d_{2i+1}^{(\ell)}]=[h_{2i}^{(\ell)};h_{2i+1}^{(\ell)}]+\operatorname{GELU}\!\left(W^\downarrow_\ell d_i^{(\ell+1)}+b^\downarrow_\ell\right).$$
+```math
+[d_{2i}^{(\ell)};d_{2i+1}^{(\ell)}]=[h_{2i}^{(\ell)};h_{2i+1}^{(\ell)}]+\mathrm{GELU}\left(W^\downarrow_\ell d_i^{(\ell+1)}+b^\downarrow_\ell\right).
+```
 
-After local pair attention and layer normalization, a linear head produces logits $o_i\in\mathbb R^{256}$. The predicted byte probability is $p_\theta(x_i=b\mid z_M)=\operatorname{softmax}(o_i)_b$. Substituting these predictions into the training objective in Section 1 gives the end-to-end loss
+After local pair attention and layer normalization, a linear head produces logits $o_i\in\mathbb{R}^{256}$. The predicted byte probability is $p_\theta(x_i=b\mid z_M)=\mathrm{softmax}(o_i)_b$. Substituting these predictions into the training objective in Section 1 gives the end-to-end loss
 
-$$\mathcal{L}(\theta)=\mathbb E_{x,k,M}\left[\frac{1}{k}\sum_{i\in M}\left(\log\sum_{b=0}^{255}e^{o_{i,b}}-o_{i,x_i}\right)\right].$$
+```math
+\mathcal{L}(\theta)=\mathbb{E}_{x,k,M}\left[\frac{1}{k}\sum_{i\in M}\left(\log\sum_{b=0}^{255}e^{o_{i,b}}-o_{i,x_i}\right)\right].
+```
 
 Backpropagation through this one objective learns all the embeddings, merge and expansion operators, latent mixer, and prediction head together.
 
-The local encoder and decoder use attention within adjacent pairs of bytes, with positional embeddings within the patch. All the intermediate levels use pairwise merges and expansions. For padded length $\widetilde T=P\lceil T/P\rceil$, the total number of nodes is bounded by a geometric series, $\widetilde T + \widetilde T/2 + \widetilde T/4 + \cdots < 2\widetilde T$. Thus the pyramid work is linear in the padded number of bytes for fixed widths, even as the number of scales grows. The global attention over $\lceil T/P\rceil$ patches has quadratic cost in that smaller sequence length.
+The local encoder and decoder use attention within adjacent pairs of bytes, with positional embeddings within the patch. All the intermediate levels use pairwise merges and expansions. For padded length $\widetilde{T}=P\lceil T/P\rceil$, the total number of nodes is bounded by twice the padded length by the geometric series. Thus the pyramid work is linear in the padded number of bytes for fixed widths, even as the number of scales grows. The global attention over $\lceil T/P\rceil$ patches has quadratic cost in that smaller sequence length.
 
 The patch boundaries are fixed, so the encoder and decoder can operate entirely on the corrupted sequence. An incomplete final patch is padded with masks and cropped before returning predictions. The model accepts any positive sequence length up to its configured context length.
 
