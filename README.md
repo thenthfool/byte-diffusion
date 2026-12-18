@@ -6,6 +6,8 @@ The model is a function from a partially observed byte string to a probability d
 
 Everything essential is in [byte_diffusion.py](byte_diffusion.py). The diffusion algorithm accepts any denoiser with the same input and output shapes. The included model learns a hierarchy of byte patches and can use attention or recurrence at the latent level.
 
+[**Byte Diffusion from First Principles (PDF)**](docs/byte-diffusion-theory.pdf) derives the training objective, explains sampling with worked examples, and writes out the encoder, mixers, and decoder mathematically. [Editable LaTeX source](docs/byte-diffusion-theory.tex).
+
 ![Byte Diffusion combines a dyadic encoder and skip-connected decoder with masked training and random-order generation.](figures/byte-diffusion.png)
 
 ## The library
@@ -94,6 +96,36 @@ Individual bytes are cheap to embed. Aggregate adjacent representations in pairs
 ```
 
 For a patch size $P=2^L$, a representation at level $\ell$ summarizes an aligned contiguous group of $2^\ell$ bytes. An intermediate merge concatenates its two children and applies a learned linear map and GELU. The final merge projects to the global latent width. After mixing across patches, a learned expansion creates two child representations from each parent, adding the encoder features at that level. Each scale has its own parameters shared across all positions.
+
+Let $h_i^{(0)}$ be the local byte representations computed from the corrupted input. An intermediate merge is
+
+$$h_i^{(\ell+1)}=\operatorname{GELU}\!\left(W^\uparrow_\ell[h_{2i}^{(\ell)};h_{2i+1}^{(\ell)}]+b^\uparrow_\ell\right).$$
+
+The final linear merge produces one latent vector $r_j$ per patch. The **latent mixer** maps this sequence of coarse vectors to contextual vectors $c_j$, allowing information to travel between patches.
+
+### Mixing across patches
+
+The attention version uses pre-normalized transformer blocks. For one attention head, the projected queries, keys, and values satisfy
+
+$$\operatorname{Attention}(Q,K,V)=\operatorname{softmax}\!\left(\frac{QK^\top}{\sqrt{d_h}}\right)V.$$
+
+The attention is bidirectional. The implementation combines multiple heads with residual connections and a feed-forward network. The recurrent version computes forward and backward GRU sweeps,
+
+$$g_j^\rightarrow=\operatorname{GRU}_\rightarrow(r_j,g_{j-1}^\rightarrow),\qquad g_j^\leftarrow=\operatorname{GRU}_\leftarrow(r_j,g_{j+1}^\leftarrow).$$
+
+For stacked GRUs, subsequent layers consume the concatenated directional states of the previous layer. The final recurrent mixer output is $c_j=r_j+[g_j^\rightarrow;g_j^\leftarrow]$, using the top-layer states.
+
+### Returning to bytes
+
+The coarse contextual vector is normalized and linearly expanded into its children, adding the matching encoder representations. An intermediate expansion takes a contextual parent $d_i^{(\ell+1)}$ back to two local children:
+
+$$[d_{2i}^{(\ell)};d_{2i+1}^{(\ell)}]=[h_{2i}^{(\ell)};h_{2i+1}^{(\ell)}]+\operatorname{GELU}\!\left(W^\downarrow_\ell d_i^{(\ell+1)}+b^\downarrow_\ell\right).$$
+
+After local pair attention and layer normalization, a linear head produces logits $o_i\in\mathbb R^{256}$. The predicted byte probability is $p_\theta(x_i=b\mid z_M)=\operatorname{softmax}(o_i)_b$. Substituting these predictions into the training objective in Section 1 gives the end-to-end loss
+
+$$\mathcal{L}(\theta)=\mathbb E_{x,k,M}\left[\frac{1}{k}\sum_{i\in M}\left(\log\sum_{b=0}^{255}e^{o_{i,b}}-o_{i,x_i}\right)\right].$$
+
+Backpropagation through this one objective learns all the embeddings, merge and expansion operators, latent mixer, and prediction head together.
 
 The local encoder and decoder use attention within adjacent pairs of bytes, with positional embeddings within the patch. All the intermediate levels use pairwise merges and expansions. For padded length $\widetilde T=P\lceil T/P\rceil$, the total number of nodes is bounded by a geometric series, $\widetilde T + \widetilde T/2 + \widetilde T/4 + \cdots < 2\widetilde T$. Thus the pyramid work is linear in the padded number of bytes for fixed widths, even as the number of scales grows. The global attention over $\lceil T/P\rceil$ patches has quadratic cost in that smaller sequence length.
 

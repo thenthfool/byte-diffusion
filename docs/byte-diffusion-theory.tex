@@ -1,0 +1,340 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[margin=0.85in,headheight=15pt,headsep=16pt,footskip=24pt]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,mathtools}
+\usepackage{newpxtext,newpxmath}
+\usepackage[scaled=.92]{helvet}
+\usepackage{courier}
+\usepackage{microtype,booktabs,graphicx,xcolor,listings,fancyhdr,titlesec,hyperref}
+\definecolor{ink}{HTML}{17243B}
+\definecolor{teal}{HTML}{176D70}
+\definecolor{muted}{HTML}{536278}
+\definecolor{paper}{HTML}{F5F7F7}
+\definecolor{line}{HTML}{D4E3E2}
+\hypersetup{colorlinks=true,linkcolor=teal,urlcolor=teal,pdftitle={Byte Diffusion from First Principles}}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\sffamily\color{muted}BYTE DIFFUSION}
+\fancyhead[R]{\small\sffamily\color{muted}Theory and implementation}
+\fancyfoot[L]{\small\sffamily\color{muted}Reference notes}
+\fancyfoot[R]{\small\sffamily\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.65em}
+\setlength{\abovedisplayskip}{7pt plus 2pt minus 2pt}
+\setlength{\belowdisplayskip}{7pt plus 2pt minus 2pt}
+\titleformat{\section}{\Large\bfseries\sffamily\color{ink}}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\large\bfseries\sffamily\color{teal}}{}{0em}{}
+\titlespacing*{\section}{0pt}{0pt}{9pt}
+\titlespacing*{\subsection}{0pt}{11pt}{3pt}
+\lstset{
+  language=Python,basicstyle=\small\ttfamily,columns=fullflexible,keepspaces=true,
+  breaklines=true,showstringspaces=false,upquote=true,backgroundcolor=\color{paper},
+  frame=single,rulecolor=\color{line},framesep=7pt,
+  keywordstyle=\bfseries\color{teal},commentstyle=\color{muted},
+  aboveskip=8pt,belowskip=8pt
+}
+\newcommand{\E}{\mathbb E}
+\newcommand{\R}{\mathbb R}
+\newcommand{\mask}{\mathtt{MASK}}
+\newcommand{\concat}[2]{[#1\,;\,#2]}
+\DeclareMathOperator{\softmax}{softmax}
+\DeclareMathOperator{\GELU}{GELU}
+\DeclareMathOperator{\LN}{LN}
+\begin{document}
+\color{ink}
+{\sffamily\bfseries\color{teal}\small A FROM-SCRATCH GUIDE TO THE REFERENCE LIBRARY}
+
+{\sffamily\bfseries\fontsize{29}{33}\selectfont Byte Diffusion\\[2pt]from First Principles}
+
+{\large\color{muted}How to hide, predict, and reveal bytes with a multiscale neural network}
+
+\vspace{0.15in}
+\hrule height 0.6pt
+\vspace{0.10in}
+
+\section{A model of missing information}
+
+Let's start with a tiny string of bytes. Suppose that our data is the ASCII text \texttt{ABCD}. We hide two positions and ask a neural network to predict their values.
+
+\[
+\boxed{\mathtt{A\ B\ C\ D}}\quad\longrightarrow\quad
+\boxed{\mathtt{A\ ?\ C\ ?}}\quad\longrightarrow\quad
+\begin{array}{c}
+p_\theta(\text{byte at position 2}\mid \mathtt{A?C?})\\
+p_\theta(\text{byte at position 4}\mid \mathtt{A?C?})
+\end{array}
+\]
+
+Each predicted distribution has exactly 256 entries, one for every possible byte. The question mark in the example stands for the additional input symbol \(\mask=256\).
+
+In the library, a whole training step fits in a few lines:
+
+\begin{lstlisting}
+clean = torch.tensor([list(b"ABCD")])
+noisy = corrupt(clean)
+loss = diffusion_loss(model, clean, noisy)
+
+optimizer.zero_grad(set_to_none=True)
+loss.backward()
+optimizer.step()
+\end{lstlisting}
+
+Here is the interesting part. We draw the number of missing bytes uniformly from one through the full sequence length. Then we draw a subset of that size uniformly. The loss averages the prediction errors of just those missing bytes.
+
+For example, imagine the network assigned probabilities \(0.8\) to the hidden B and \(0.5\) to the hidden D. Its loss for this example is
+\[
+-\frac{\log 0.8+\log 0.5}{2}=0.4581\ \text{nats per predicted byte}.
+\]
+A uniformly random prediction over all 256 byte values has loss \(\log 256=8\log 2\) nats, or exactly 8 bits per byte.
+
+\textbf{The training target is a family of conditional distributions.} Given a string with unknown entries, the network predicts the value of each unknown entry. We will see why this very small program is a diffusion model.
+
+\clearpage
+\section{Integrating out diffusion time}
+
+Write a clean sequence as \(x=(x_1,\ldots,x_T)\), where each \(x_i\in\{0,\ldots,255\}\). For a set \(M\) of hidden positions, write \(z_M\) for the string containing a mask at every position in \(M\). The remaining entries are copied from \(x\).
+
+\subsection{The forward process}
+
+One way to gradually destroy the string is to mask every byte independently with probability \(t\):
+\[
+q_t(z_i\mid x_i)=(1-t)\mathbf{1}_{z_i=x_i}+t\mathbf{1}_{z_i=\mask},
+\qquad 0\leq t\leq 1.
+\]
+At \(t=0\) the input is clean. At \(t=1\) it is fully masked. If a particular \(z_M\) has \(k\) masks, every clean string consistent with its visible bytes has the same likelihood \(t^k(1-t)^{T-k}\). Bayes' rule cancels that factor. The ideal conditional prediction \(p(x_i\mid z_M)\) can therefore depend on the visible bytes and the mask pattern alone.
+
+For a time-independent denoiser, the absorbing diffusion negative evidence lower bound (negative ELBO), in nats per byte, takes the form
+\begin{equation}
+\mathcal{L}_\theta(x)
+=\E_{t,M}\left[\frac{1}{Tt}\sum_{i\in M}
+-\log p_\theta(x_i\mid z_M)\right],
+\qquad t\sim\mathrm{Uniform}(0,1).
+\label{eq:continuous}
+\end{equation}
+
+\subsection{There is a simpler estimator}
+
+Fix one nonempty mask set \(M\) of size \(k\). Integrate out \(t\) to obtain its coefficient:
+\[
+\int_0^1 t^{k-1}(1-t)^{T-k}\,dt
+=\frac{(k-1)!(T-k)!}{T!}
+=\frac{1}{k\binom{T}{k}}.
+\]
+
+There are \(\binom{T}{k}\) sets of size \(k\). Substituting this expression into Equation~\ref{eq:continuous} and collecting the sets of each size gives
+\begin{equation}
+\boxed{
+\mathcal{L}_\theta(x)
+=\E_{\substack{k\sim\mathrm{Uniform}\{1,\ldots,T\}\\
+M\sim\mathrm{Uniform}\{S\subseteq [T]:\,|S|=k\}}}
+\left[-\frac{1}{k}\sum_{i\in M}\log p_\theta(x_i\mid z_M)\right].
+}
+\label{eq:discrete}
+\end{equation}
+
+This equality holds for any time-independent categorical predictor. The empty mask set makes zero contribution to Equation~\ref{eq:continuous}; Equation~\ref{eq:discrete} samples only nonempty sets. No reciprocal noise-time factor is needed in the implementation.
+
+For a batch, compute the mean loss per hidden byte in each example and then average these per-example losses. This is exactly \texttt{diffusion\_loss()} in the reference library. The derivation is related to absorbing discrete diffusion and the any-order formulation of \href{https://arxiv.org/abs/2406.03736}{RADD}.
+
+\clearpage
+\section{Generation is a choice of order}
+
+Take a permutation \(\pi=(\pi_1,\ldots,\pi_T)\) of the byte positions. Imagine that we generate one position at a time, conditioning each draw on all positions that precede it in this ordering. The chain rule defines a normalized probability distribution:
+\[
+p_\theta^\pi(x)=\prod_{j=1}^{T}p_\theta(x_{\pi_j}\mid x_{\pi_{<j}}).
+\]
+
+If \(\pi\) is a uniformly random permutation, then at step \(j\) the remaining mask set \(M\) is uniform among sets of size \(k=T-j+1\). The next position is uniform within that set. Consequently,
+\[
+\boxed{\mathcal L_\theta(x)
+=\E_{\pi}\left[-\frac{1}{T}\log p_\theta^\pi(x)\right].}
+\]
+This is another way to derive Equation~\ref{eq:discrete}. Since \(-\log\) is convex, this objective also upper-bounds the negative log-likelihood per byte of the mixture over all permutations.
+
+\subsection{An example where parallel prediction misses a dependency}
+
+Suppose a two-byte training distribution contains only \texttt{AA} and \texttt{BB}, each with probability \(1/2\). Even a perfectly calibrated denoiser predicts both marginal distributions as \(50\%\) A and \(50\%\) B when the two positions are masked.
+
+\begin{center}
+\begin{tabular}{lccc}
+\toprule
+Sampling strategy & Valid outputs & Invalid outputs & Validity\\
+\midrule
+Simultaneous independent draws & AA, BB & AB, BA & \(1/2\)\\
+Reveal one, then the other & AA, BB & none & \(1\)\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The second byte is certain once the first has been revealed. Our sequential sampler can exploit that dependency. An exact oracle test in the repository reproduces the example.
+
+\subsection{Why multiple denoising rounds help}
+
+With one-byte-at-a-time decoding, choose a random permutation and reveal its missing positions in order. With parallel decoding, assign each missing byte an independent, uniformly random reveal round from \(1,\ldots,S\). With \(r\) rounds remaining, each hidden position has probability \(1/r\) of being filled now.
+
+For a round containing several revealed positions, the library draws their values independently from the same current conditional predictions. This approximates their joint conditional distribution. More rounds give the model more opportunities to observe its earlier decisions. If part of the string is supplied as conditioning, those bytes persist throughout either sampling procedure.
+
+\clearpage
+\section{From bytes to a hierarchy}
+
+A byte sequence can be long. We would like to spend some computation on neighboring bytes and some on information that spans the whole string. A dyadic hierarchy gives us a very simple way to do both.
+
+\begin{center}
+\includegraphics[width=\linewidth]{../figures/byte-diffusion.png}
+\end{center}
+
+For a patch size \(P=2^L\), a level-\(\ell\) node covers an aligned group of \(2^\ell\) bytes. This is a fixed binary tree over the byte positions. Its learned representations can encode patterns useful for predicting the hidden bytes. The eight-byte example has levels of size \(1,2,4,8\).
+
+Let \(J=\lceil T/P\rceil\) be the number of patches and \(\widetilde T=JP\) the padded sequence length. Let \(d\) be the local feature width and \(D\) the width of the coarse latent network. The principal shapes for a single example are
+\[
+\underbrace{\widetilde T\times d}_{\text{local byte features}}
+\quad\longrightarrow\quad
+\underbrace{J\times D}_{\text{coarse latents}}
+\quad\longrightarrow\quad
+\underbrace{T\times 256}_{\text{byte logits}}.
+\]
+
+The encoder reads the corrupted sequence, including mask symbols. A partial final patch is padded with masks, and the output predictions are cropped back to the original length. The boundaries of all groups are fixed by position.
+
+\clearpage
+\section{Encoder and latent mixer}
+
+For patch \(j\), embed each byte and add a positional vector. An attention block then processes each pair of adjacent bytes. Call the resulting local vectors \(h_{j,i}^{(0)}\in\R^d\), where \(i\) is the position within the patch.
+
+An intermediate merge combines adjacent children with a learned affine map and a GELU:
+\[
+h_{j,i}^{(\ell+1)}
+=\GELU\!\left(W^\uparrow_\ell
+\concat{h_{j,2i}^{(\ell)}}{h_{j,2i+1}^{(\ell)}}+b^\uparrow_\ell\right),
+\qquad 0\leq \ell<L-1.
+\]
+Each matrix \(W^\uparrow_\ell\in\R^{d\times 2d}\) is shared across nodes at that scale. The final merge is linear and projects the last pair to coarse width \(D\):
+\[
+r_j=W_{\mathrm{pack}}\concat{h_{j,0}^{(L-1)}}{h_{j,1}^{(L-1)}}
++b_{\mathrm{pack}}+e_j,\qquad r_j\in\R^D.
+\]
+Here \(e_j\) is a learned coarse positional embedding. For \(P=1\), packing is a direct projection of the one local vector.
+
+\subsection{The attention mixer}
+
+The coarse sequence \(R=(r_1,\ldots,r_J)\) is now small enough to use bidirectional self-attention. For one head of dimension \(d_h\), the operation is
+\[
+Q=XW_Q,\qquad K=XW_K,\qquad V=XW_V,\qquad
+A(X)=\softmax\!\left(\frac{QK^\top}{\sqrt{d_h}}\right)V.
+\]
+The softmax is row-wise. Each coarse patch can therefore read every other coarse patch. The implementation concatenates the heads, applies an output projection, and uses pre-normalized residual blocks:
+\[
+Y=X+\operatorname{MHA}(\LN(X)),\qquad
+X'=Y+\operatorname{MLP}(\LN(Y)).
+\]
+The MLP expands to four times the latent width and uses GELU. Stack the configured number of these blocks. Denote the final contextual output at patch \(j\) by \(c_j\).
+
+\subsection{The recurrent mixer}
+
+The alternative uses a stacked bidirectional GRU on the same coarse vectors. In a single layer, the two directions compute
+\[
+g_j^\rightarrow=\operatorname{GRU}_\rightarrow(r_j,g_{j-1}^\rightarrow),
+\qquad
+g_j^\leftarrow=\operatorname{GRU}_\leftarrow(r_j,g_{j+1}^\leftarrow).
+\]
+Each direction has \(D/2\) hidden features. Subsequent layers read the concatenated outputs of the preceding layer. In the library, the final result includes a residual from the original latent,
+\[
+c_j=r_j+\concat{g_j^\rightarrow}{g_j^\leftarrow},
+\]
+where the two \(g\)'s now denote the top-layer states. The forward and backward sweeps are recalculated for each corrupted input. Both mixers learn contextual representations of the same patch sequence.
+
+\clearpage
+\section{Decoder and end-to-end learning}
+
+We have contextual vectors \(c_j\in\R^D\). Now distribute the information back down the tree. The first expansion is a linear projection from the coarse width to two local vectors. It includes a skip connection from the matching encoder level:
+\[
+\concat{d_{j,0}^{(L-1)}}{d_{j,1}^{(L-1)}}
+=\concat{h_{j,0}^{(L-1)}}{h_{j,1}^{(L-1)}}+
+W_{\mathrm{unpack}}\LN(c_j)+b_{\mathrm{unpack}}.
+\]
+For $P=1$, unpacking adds context to the single local vector directly.
+The intermediate expansions repeat the same idea:
+\[
+\concat{d_{j,2i}^{(\ell)}}{d_{j,2i+1}^{(\ell)}}
+=\concat{h_{j,2i}^{(\ell)}}{h_{j,2i+1}^{(\ell)}}+
+\GELU\!\left(W^\downarrow_\ell d_{j,i}^{(\ell+1)}+b^\downarrow_\ell\right).
+\]
+Each \(W^\downarrow_\ell\) maps a local parent vector to its two children. The skips preserve fine-resolution features while bringing in coarse context.
+
+A final local attention block over byte pairs, layer normalization, and a linear prediction head produce the logit vector \(o_i\in\R^{256}\) at each byte. The categorical probability of a value \(b\) is
+\[
+p_\theta(x_i=b\mid z_M)=
+\frac{\exp(o_{i,b})}{\sum_{a=0}^{255}\exp(o_{i,a})}.
+\]
+
+\subsection{The whole network shares one loss}
+
+Substitute the logits into Equation~\ref{eq:discrete}. Averaging over the empirical training sequence distribution \(\mathcal D\) gives the actual optimization objective:
+\[
+\boxed{
+\min_\theta\ \E_{\substack{x\sim\mathcal D\\k,M}}
+\left[
+\frac{1}{k}\sum_{i\in M}
+\left(\log\sum_{b=0}^{255} e^{o_{i,b}}-o_{i,x_i}\right)
+\right].
+}
+\]
+
+The parameter collection \(\theta\) includes the byte and position embeddings, local attention blocks, all merge and expansion layers, the coarse mixer, and the output head. The gradients of the masked-byte errors train the entire hierarchy. Its latent vectors are deterministic intermediate representations of the corrupted input.
+
+\subsection{How much computation does the hierarchy require?}
+
+The number of tree nodes is
+\[
+\widetilde T+\widetilde T/2+\widetilde T/4+\cdots+
+\widetilde T/P < 2\widetilde T.
+\]
+For fixed local and global widths, bottom-up aggregation and top-down expansion each require linear work in the padded sequence length. Pair-local attention is also linear in that length. The coarse attention costs \(O(J^2)\) in the number of patches, while a coarse GRU costs \(O(J)\). These are costs for a single denoising pass; generation uses multiple passes.
+
+\clearpage
+\section{Read the code, run the experiment}
+
+The reference library's \texttt{byte\_diffusion.py} contains the denoiser, corruption function, objective, and sampler. The accompanying driver reads a raw byte file, trains a model, and samples from its saved weights. The dyadic mode is the default.
+
+\begin{lstlisting}[language=bash]
+python -m pip install -e .
+python run.py train --context 64 --patch-size 8 \
+    --width 64 --layers 2 --steps 400 \
+    --out runs/workshop.pt
+python run.py sample runs/workshop.pt \
+    --prefix 'the fox ' --new-bytes 32
+\end{lstlisting}
+
+A small CPU test on the bundled workshop corpus used a single seed, 64-byte sequences, eight-byte patches, width 64, and two global layers. The reported validation statistic is the masked objective in bits per byte.
+
+\begin{center}
+\small
+\begin{tabular}{lrrr}
+\toprule
+Architecture & Parameters & Initial & After 400 updates\\
+\midrule
+Flat + attention & 176,096 & 8.462 & 4.072\\
+Dyadic + attention & 159,712 & 8.340 & 4.023\\
+Dyadic + recurrence & 97,376 & 8.016 & 4.008\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+This is a sanity check of the learning loop on a repetitive toy corpus. A serious comparison requires larger datasets, matched parameter and compute budgets, and several seeds. Experiments worth doing include changing the patch size, comparing sequential and parallel decoding on structured tasks, and evaluating persistent low-rank adaptation on newly observed bytes.
+
+\subsection{Further reading}
+
+{\small
+\begin{enumerate}
+\setlength{\itemsep}{2pt}
+\item Hoogeboom et al., \href{https://arxiv.org/abs/2110.02037}{Autoregressive Diffusion Models}, ICLR 2022.
+\item Sahoo et al., \href{https://arxiv.org/abs/2406.07524}{Simple and Effective Masked Diffusion Language Models}, NeurIPS 2024.
+\item Ou et al., \href{https://arxiv.org/abs/2406.03736}{Your Absorbing Discrete Diffusion Secretly Models the Conditional Distributions of Clean Data}, ICLR 2025.
+\item Pagnoni et al., \href{https://arxiv.org/abs/2412.09871}{Byte Latent Transformer}, ACL 2025.
+\item Kallini et al., \href{https://arxiv.org/abs/2605.08044}{Fast Byte Latent Transformer}, 2026.
+\item Lee et al., \href{https://arxiv.org/abs/2605.12928}{The Efficiency Gap in Byte Modeling}, 2026.
+\end{enumerate}
+}
+
+\end{document}
