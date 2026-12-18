@@ -84,8 +84,6 @@ With `sample(model, initial, steps=32)`, assign every missing position a uniform
 
 Consider a distribution with equal probability of `AA` and `BB`. Each byte marginal assigns equal probability to A and B. Drawing both independently produces a valid pair only half the time. Revealing either one first determines the other. The [tests](tests/test_byte_diffusion.py) exercise this example and verify the loss identity by summing over every reveal order of a three-byte sequence.
 
-![With a distribution containing only AA and BB, parallel independent predictions give four possible pairs, while revealing one byte first makes the other certain.](figures/random-order-reveal.png)
-
 The number of reveal rounds controls the trade-off between parallelism and representing dependencies. At the default temperature of 1, sequential sampling exactly follows the learned conditionals for the chosen order. Parallel sampling uses a factorized approximation when a round reveals several bytes together.
 
 ## 3. One network, many spatial scales
@@ -117,19 +115,21 @@ The final linear merge produces one latent vector $r_j$ per patch. The **latent 
 
 ### Mixing across patches
 
-The attention version uses pre-normalized transformer blocks. For one attention head, the projected queries, keys, and values satisfy
+![Four coarse eight-byte patch vectors pass through either self-attention, which computes a weighted sum of values, or a GRU, which propagates states in both directions.](figures/latent-mixer.png)
+
+The attention version uses pre-normalized transformer blocks. If $X$ is the normalized sequence of coarse latents, learned projections form queries $Q=XW_Q$, keys $K=XW_K$, and values $V=XW_V$ (with affine biases). For one attention head,
 
 ```math
 \mathrm{Attention}(Q,K,V)=\mathrm{softmax}\left(\frac{QK^\top}{\sqrt{d_h}}\right)V.
 ```
 
-The attention is bidirectional. The implementation combines multiple heads with residual connections and a feed-forward network. The recurrent version computes forward and backward GRU sweeps,
+Each query compares with every key. The row-wise softmax converts these scores into weights that sum to one, and the output is the corresponding weighted sum of value vectors. The figure follows one patch's query with illustrative weights. The implementation combines multiple heads with residual connections and a feed-forward network. The recurrent version computes forward and backward GRU sweeps,
 
 ```math
 g_j^\rightarrow=\mathrm{GRU}_\rightarrow(r_j,g_{j-1}^\rightarrow),\qquad g_j^\leftarrow=\mathrm{GRU}_\leftarrow(r_j,g_{j+1}^\leftarrow).
 ```
 
-For stacked GRUs, subsequent layers consume the concatenated directional states of the previous layer. The final recurrent mixer output is $c_j=r_j+[g_j^\rightarrow;g_j^\leftarrow]$, using the top-layer states.
+The forward state carries information from patches to the left, and the backward state carries information from the right. Each direction has half the coarse latent width. For stacked GRUs, subsequent layers consume the concatenated directional states of the previous layer. The final recurrent mixer output is $c_j=r_j+[g_j^\rightarrow;g_j^\leftarrow]$, using the top-layer states.
 
 ### Returning to bytes
 
