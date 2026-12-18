@@ -6,6 +6,8 @@ The model is a function from a partially observed byte string to a probability d
 
 Everything essential is in [byte_diffusion.py](byte_diffusion.py). The diffusion algorithm accepts any denoiser with the same input and output shapes. The included model learns a hierarchy of byte patches and can use attention or recurrence at the latent level.
 
+![Byte Diffusion combines a dyadic encoder and skip-connected decoder with masked training and random-order generation.](figures/byte-diffusion.png)
+
 ## The library
 
 ```sh
