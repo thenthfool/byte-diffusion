@@ -115,7 +115,9 @@ The final linear merge produces one latent vector $r_j$ per patch. The **latent 
 
 ### Mixing across patches
 
-![Four coarse eight-byte patch vectors pass through either self-attention, which computes a weighted sum of values, or a GRU, which propagates states in both directions.](figures/latent-mixer.png)
+![An earlier patch contains CODE=FOX and a later patch contains CODE followed by three masks. Attention retrieves information directly from the first patch, while a GRU passes it through successive states. The decoder uses the contextual vector to predict the three hidden bytes.](figures/latent-mixer.png)
+
+Imagine a sequence in which a code appears twice, and its second occurrence is masked. The encoder produces a vector for each eight-byte patch. The mixer helps the vector at patch 3 recover information about `FOX` from patch 1. The attention path can access that distant patch directly. The recurrent path carries information through a sequence of learned states. The contextual vector returns to the local byte decoder, which predicts the missing bytes together with the fine-scale encoder features. The attention weights and completion in the figure are illustrative.
 
 The attention version uses pre-normalized transformer blocks. If $X$ is the normalized sequence of coarse latents, learned projections form queries $Q=XW_Q$, keys $K=XW_K$, and values $V=XW_V$ (with affine biases). For one attention head,
 
@@ -123,7 +125,7 @@ The attention version uses pre-normalized transformer blocks. If $X$ is the norm
 \mathrm{Attention}(Q,K,V)=\mathrm{softmax}\left(\frac{QK^\top}{\sqrt{d_h}}\right)V.
 ```
 
-Each query compares with every key. The row-wise softmax converts these scores into weights that sum to one, and the output is the corresponding weighted sum of value vectors. The figure follows one patch's query with illustrative weights. The implementation combines multiple heads with residual connections and a feed-forward network. The recurrent version computes forward and backward GRU sweeps,
+Each query compares with every key. The row-wise softmax converts these scores into weights that sum to one, and the output is the corresponding weighted sum of value vectors. The implementation combines multiple heads with residual connections and a feed-forward network. The recurrent version computes forward and backward GRU sweeps,
 
 ```math
 g_j^\rightarrow=\mathrm{GRU}_\rightarrow(r_j,g_{j-1}^\rightarrow),\qquad g_j^\leftarrow=\mathrm{GRU}_\leftarrow(r_j,g_{j+1}^\leftarrow).
