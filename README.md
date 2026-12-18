@@ -1,164 +1,155 @@
 # Byte Diffusion
 
-A small, self-contained reference implementation of a **hierarchical byte-level masked diffusion language model** in PyTorch. Read the complete architecture, training objective, and sampling algorithm in one file, [byte_diffusion.py](byte_diffusion.py).
+A reference implementation of masked diffusion over raw bytes.
 
-The model learns distributions over raw bytes, using 256 possible outputs plus one absorbing mask symbol. Local networks encode small contiguous byte patches. A larger latent network communicates between patches, and a local decoder predicts the missing bytes. A training example can condition on any visible positions, which makes both text generation and infilling natural.
+The model is a function from a partially observed byte string to a probability distribution at each position. Train it by hiding bytes and predicting them. Generate by revealing unknown bytes in an order of your choosing. The only vocabulary is the 256 byte values and an absorbing mask symbol.
 
-## Run it
+Everything essential is in [byte_diffusion.py](byte_diffusion.py). The diffusion algorithm accepts any denoiser with the same input and output shapes. The included model learns a hierarchy of byte patches and can use attention or recurrence at the latent level.
 
-Use Python 3.10 or newer with PyTorch 2.2 or newer. The repository includes an original miniature workshop corpus, so the example can run offline after installing PyTorch.
+## The library
+
+```sh
+python -m pip install -e .
+```
+
+```python
+import torch
+from byte_diffusion import ByteDiffusion, MASK, corrupt, diffusion_loss, sample
+
+model = ByteDiffusion()
+optimizer = torch.optim.AdamW(model.parameters())
+clean = torch.tensor([list(b"the fox weaves a reed.")])
+
+noisy = corrupt(clean)
+loss = diffusion_loss(model, clean, noisy)
+loss.backward()
+optimizer.step()
+
+initial = torch.tensor([list(b"the fox ") + [MASK] * 12 + list(b" reed.")])
+completed = sample(model.eval(), initial)
+print(bytes(completed[0].tolist()))
+```
+
+The training example performs a single optimizer step. A trained checkpoint is needed for meaningful generation. See the end-to-end example below.
+
+## 1. Hide a uniformly chosen number of bytes
+
+Let $x \in \{0,\ldots,255\}^T$ be a clean sequence of $T$ bytes. Let $M$ be a set of missing positions and $z_M$ the sequence obtained by replacing those positions with the extra symbol `MASK = 256`.
+
+Training has two random choices. Draw $k$ uniformly from $\{1,\ldots,T\}$, then choose a uniformly random set $M$ of $k$ positions. Predict every missing byte and average its cross-entropy.
+
+$$\mathcal L_\theta(x) = \mathbb E_{k,M}\left[\frac{1}{k}\sum_{i\in M}-\log p_\theta(x_i\mid z_M)\right].$$
+
+This is what `corrupt()` and `diffusion_loss()` implement. Each training example has equal weight regardless of how many of its bytes are hidden.
+
+### Why this is diffusion
+
+In the continuous-time absorbing-mask process, each byte is replaced by `MASK` independently with probability $t\in[0,1]$. The state begins clean at $t=0$ and becomes fully masked at $t=1$. The time-independent masked-diffusion negative ELBO per byte is
+
+$$\mathbb E_{t,M}\left[\frac{1}{Tt}\sum_{i\in M}-\log p_\theta(x_i\mid z_M)\right],\quad t\sim\mathrm{Uniform}(0,1).$$
+
+A denoiser can omit time conditioning. Given any particular corrupted string, all compatible clean strings have the same corruption likelihood $t^k(1-t)^{T-k}$. This factor cancels when computing the conditional distribution of the missing bytes.
+
+For a particular nonempty mask set of size $k$, integrate its probability times the loss weight:
+
+$$\int_0^1 t^{k-1}(1-t)^{T-k}\,dt = \frac{(k-1)!(T-k)!}{T!} = \frac{1}{k\binom{T}{k}}.$$
+
+Substitution gives exactly the first objective. The continuous noise level and its reciprocal weight disappear from the implementation. This derivation is closely related to [Autoregressive Diffusion Models](https://arxiv.org/abs/2110.02037), [RADD](https://arxiv.org/abs/2406.03736), and [MDLM](https://arxiv.org/abs/2406.07524).
+
+## 2. Reveal bytes in a random order
+
+Start with a string of unknown bytes, optionally fixing any subset of positions. `sample()` chooses a random permutation of positions, reveals one missing byte at a time, and conditions each prediction on everything already visible. The supplied bytes remain fixed.
+
+This gives a normalized sequence distribution through the chain rule. For a generation order $\pi$, its probability is
+
+$$p_\theta^\pi(x) = \prod_{j=1}^T p_\theta(x_{\pi_j}\mid x_{\pi_{<j}}).$$
+
+A uniformly random generation order has expected negative log-likelihood per byte equal to $\mathcal L_\theta(x)$. At each stage, the remaining mask set is uniform given its size, and the next byte is uniform within that set. Thus the mask loss averages over the possible next positions. Jensen's inequality also makes this expected loss an upper bound on the negative log-likelihood per byte of the mixture over orders.
+
+### Parallel sampling
+
+With `sample(model, initial, steps=32)`, assign every missing position a uniformly random reveal round from 32 possibilities. This has the same reveal-time law as the absorbing reverse process: with $r$ rounds remaining, each still-hidden byte has probability $1/r$ of being revealed now. The selected values are drawn from the model's conditional marginals in parallel.
+
+Consider a distribution with equal probability of `AA` and `BB`. Each byte marginal assigns equal probability to A and B. Drawing both independently produces a valid pair only half the time. Revealing either one first determines the other. The [tests](tests/test_byte_diffusion.py) exercise this example and verify the loss identity by summing over every reveal order of a three-byte sequence.
+
+The number of reveal rounds controls the trade-off between parallelism and representing dependencies. At the default temperature of 1, sequential sampling exactly follows the learned conditionals for the chosen order. Parallel sampling uses a factorized approximation when a round reveals several bytes together.
+
+## 3. One network, two spatial scales
+
+Individual bytes are cheap to embed, but global attention across a long byte sequence is expensive. Group contiguous bytes into fixed-size patches. Use a small local encoder, one latent vector per patch, a bidirectional latent network, and a local decoder.
+
+```text
+corrupted bytes   a ? c d | ? f ? h | i j ? ?    [B, T]
+                          │
+                  local encoder + pack
+                          │
+patch latents       [ p0 ]   [ p1 ]   [ p2 ]     [B, ceil(T/P), H]
+                          │
+                     latent mixer
+                          │
+contextual latents  [ h0 ]   [ h1 ]   [ h2 ]
+                          │
+                  unpack + local decoder
+                          │
+byte logits        [B, T, 256]
+```
+
+Each patch holds $P$ bytes. The local encoder processes patches with shared weights, using positional embeddings within the patch. A linear layer packs its ordered byte representations into one latent. After mixing across patches, a second linear layer unpacks each contextual latent and adds the local representations. The decoder produces a categorical distribution over 256 bytes at each position.
+
+The patch boundaries are fixed, so the encoder and decoder can operate entirely on the corrupted sequence. An incomplete final patch is padded with masks and cropped before returning predictions. The model accepts any positive sequence length up to its configured context length.
+
+For a fixed model width, the two attention scales have sequence-length costs of $O(TP)$ locally and $O((T/P)^2)$ globally per denoising pass. `Config(mixer="recurrent")` instead uses a bidirectional GRU across the patches, giving linear sequence-length cost for fixed patch size. It recomputes both sweeps from the visible bytes on each pass.
+
+The architecture draws inspiration from the learned byte patches of [BLT](https://arxiv.org/abs/2412.09871). [BLT-D](https://arxiv.org/abs/2605.08044) uses masked diffusion in its local byte decoder with a causal latent model. Here the entire hierarchy is bidirectional and shares the same masked objective. The experiments in [The Efficiency Gap in Byte Modeling](https://arxiv.org/abs/2605.12928) give a concrete reason to study the interaction between local representations and diffusion over byte sequences.
+
+## Train on a byte stream
+
+The repository includes an original miniature corpus and [run.py](run.py), a small trainer and sampler. Use Python 3.10 or newer, with PyTorch 2.2 or newer.
 
 ```sh
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -r requirements.txt
+python -m pip install -e .
 
-python run.py train --context 64 --width 64 --layers 2 \
-    --steps 400 --out runs/workshop.pt
-
-python run.py sample runs/workshop.pt --prefix 'the fox ' --steps 64 --new-bytes 32
-python run.py sample runs/workshop.pt --prefix 'the fox ' --suffix ' reed.' \
-    --new-bytes 12 --steps 32
+python run.py train --context 64 --width 64 --layers 2 --steps 400 \
+    --out runs/workshop.pt
+python run.py sample runs/workshop.pt --prefix 'the fox ' --new-bytes 32
 ```
 
-The driver automatically selects CUDA, Apple MPS, or CPU. Set `--device cpu` to run on CPU explicitly. For a faster smoke test, use `--steps 10 --eval-every 10 --batch-size 4` when training.
+Use `--data path/to/corpus.txt` to train on your own raw byte stream. The final 10% is reserved for validation. Set `--mixer recurrent` to try a recurrent latent network, or `--patch-size 1` to study a denoiser without spatial compression. The driver selects CUDA, Apple MPS, or CPU automatically. Use `--device cpu` for an explicit CPU run.
 
-Train on your own corpus with `--data path/to/corpus.txt`. The loader reads file bytes verbatim and uses the final 10% for validation. Give each split at least one full context of bytes. The bundled workshop text is deliberately small and repetitive, intended to make the learning loop observable on a laptop.
-
-`--prefix` and `--suffix` are encoded as UTF-8 bytes. `--new-bytes` is the length of the gap between them; if omitted, the gap fills the remaining context. `--out sample.bin` saves the exact generated bytes. The terminal display escapes malformed UTF-8 because the model's output alphabet includes every possible byte value.
+A sample can have both a prefix and a suffix. `--new-bytes` gives the exact number of unknown bytes between them. If omitted, the unknown span fills the remaining context. `--steps 32` selects parallel reveal rounds. `--out sample.bin` writes the generated bytes verbatim, while the terminal escapes invalid UTF-8.
 
 ### A reproduced miniature experiment
 
-On CPU with Python 3.12, PyTorch 2.13, seed 42, 64-byte contexts, 4-byte patches, width 64, and two latent layers:
+CPU, Python 3.12, PyTorch 2.13, seed 42, 64-byte contexts, 4-byte patches, width 64, two latent layers, batch size 16.
 
-| Latent mixer | Parameters | Optimizer steps | Initial validation bits/byte | Final validation bits/byte |
+| Latent mixer | Parameters | Steps | Initial loss (bits/byte) | Final loss (bits/byte) |
 | --- | ---: | ---: | ---: | ---: |
-| Attention | 159,968 | 400 | 7.853 | 3.780 |
-| Bidirectional GRU | 97,632 | 400 | 8.069 | 3.806 |
-| Attention, learning rate 0.001 | 159,968 | 1,200 | 7.853 | 2.614 |
+| Attention | 159,968 | 400 | 8.068 | 3.840 |
+| Bidirectional GRU | 97,632 | 400 | 8.317 | 3.880 |
+| Attention, learning rate 0.001 | 159,968 | 1,200 | 8.068 | 2.533 |
 
-These are estimates of the diffusion objective on the 338-byte held-out tail of the bundled corpus. The two mixer architectures have different parameter counts. The small, repetitive corpus and single seed make this a learning-loop sanity check.
+The loss is estimated on the 338-byte validation tail of the bundled corpus, in nats divided by $\log 2$. These learning-loop checks use one seed, a repetitive corpus, and different parameter counts across the mixers. A scaling comparison would require matched parameter and compute budgets and larger held-out datasets.
 
-To reproduce the longer run and an example of conditional byte reconstruction:
+The longer run can reproduce a three-byte infill with fixed left and right context:
 
 ```sh
 python run.py train --device cpu --context 64 --width 64 --layers 2 \
-    --steps 1200 --lr 0.001 --out runs/workshop-long.pt
-python run.py sample runs/workshop-long.pt --device cpu --prefix 'the fox wea' \
-    --suffix ' a red reed.' --new-bytes 3 --steps 16 --temperature 0.5
+    --steps 1200 --lr 0.001 --out runs/rank-long.pt
+python run.py sample runs/rank-long.pt --device cpu --prefix 'the fox wea' \
+    --suffix ' a red reed.' --new-bytes 3 --temperature 0.5
 # the fox weaves a red reed.
 ```
 
-Longer unconstrained generations from this small model can contain misspelled words and invalid UTF-8. The short infill illustrates how the supplied bytes constrain a local reconstruction.
+Longer generations with this miniature model can contain misspellings and invalid UTF-8. The short infill demonstrates learned conditional byte prediction.
 
-## The architecture
-
-Example with a patch size of 4 and a 12-byte sequence. `?` denotes an unknown byte.
-
-```text
-corrupted bytes       a ? c d | ? f ? h | i j ? ?
-                         │         │         │
-local encoder         [ b₀ b₁ b₂ b₃ ]  ...    ...
-                         │         │         │
-pack into patches       p₀        p₁        p₂
-                         └─────────┼─────────┘
-                         bidirectional mixer
-                         ┌─────────┼─────────┐
-contextual patches      h₀        h₁        h₂
-                         │         │         │
-local decoder         a b c d | e f g h | i j k l
-                     └─ one 256-way distribution per byte ─┘
-```
-
-For a batch of `B` sequences of `T` bytes, patch size `P`, local width `D`, and latent width `H`:
-
-| Stage | Tensor shape |
-| --- | --- |
-| Byte embeddings plus local positions | `[B × ceil(T/P), P, D]` |
-| Local attention and packing | `[B, ceil(T/P), H]` |
-| Bidirectional mixing | `[B, ceil(T/P), H]` |
-| Unpacking plus local encoder representations | `[B × ceil(T/P), P, D]` |
-| Local decoding and output head | `[B, T, 256]` |
-
-The same learned local encoder and decoder operate on every patch. Packing concatenates the `P` local vectors in their original order and projects them to one latent vector. The decoder expands a contextual latent back into `P` vectors, combining them with the local encoder's representations. Every operation takes the corrupted bytes as input, including the patch encoder. Fixed patch boundaries therefore require no hidden information about the clean sequence.
-
-### Two latent mixers
-
-The `attention` mixer uses ordinary noncausal transformer blocks on the compressed sequence. For fixed widths and patch size, attention over local patches costs approximately `O(T × P)` and global attention costs `O((T/P)²)` per denoising pass. This is a direct way to reduce attention's sequence-length cost.
-
-The `recurrent` mixer uses a bidirectional GRU over patch vectors. The latent recurrence has linear sequence-length cost and both sweeps provide conditioning from the visible bytes on either side. The local attention remains restricted to one patch.
-
-```sh
-python run.py train --mixer recurrent --context 64 --width 64 --layers 2 \
-    --steps 400 --out runs/recurrent.pt
-```
-
-The recurrent version recomputes its forward and backward sweeps at each denoising step. Streaming recurrence with persistent state and online weight updates is a natural follow-up research direction.
-
-## The diffusion objective
-
-Let $x \in \{0,\ldots,255\}^T$ be a clean byte sequence. Introduce an absorbing mask $m=256$ and a continuous noise level $t\in[0,1]$. The forward process independently replaces each byte with the mask with probability $t$.
-
-$$q_t(z_i\mid x_i)=(1-t)\,\delta_{x_i}(z_i)+t\,\delta_m(z_i).$$
-
-At $t=0$ the sequence is clean. At $t=1$ it is entirely masked. The model receives $z_t$ and predicts the original byte at each position. A visible byte is already known. Every clean sequence compatible with the observed bytes has the same forward-process likelihood, $t^k(1-t)^{T-k}$, for a mask pattern with $k$ erased positions. The factor cancels in Bayes' rule, so the ideal prediction conditioned on the corrupted sequence is independent of the noise time. The denoiser can use the mask pattern itself as conditioning.
-
-For the linear schedule, the absorbing-state masked diffusion negative ELBO reduces to a weighted cross-entropy averaged over noise levels and masked positions. In nats per byte,
-
-$$\mathcal L(\theta)=\mathbb E_{x,t,z_t}\left[\frac{1}{Tt}\sum_{i:z_{t,i}=m}-\log p_\theta(x_i\mid z_t)\right].$$
-
-Draw one uniform $t$ per example, then draw the masks independently. `corrupt()` performs that operation. `diffusion_loss()` evaluates the weighted loss, and backpropagation updates the model. The driver reports its Monte Carlo estimate in bits per byte by dividing by $\log 2$.
-
-## Sampling
-
-Start from a completely masked string, or supply some fixed bytes for conditional generation. For a reverse step from $t$ to $s<t$, reveal each previously masked position with probability
-
-$$P(\text{reveal}\mid z_{t,i}=m)=\frac{t-s}{t}.$$
-
-Sample the values of revealed positions from the model's predicted categorical distributions. The remaining positions stay masked. Continue until $s=0$, at which point every position is revealed. Supplied and previously revealed bytes remain fixed.
-
-```python
-from byte_diffusion import ByteDiffusion, Config, MASK, sample
-import torch
-
-model = ByteDiffusion(Config()).eval()  # Load trained weights for meaningful text.
-prefix, suffix = b"the fox ", b" reed."
-initial = torch.tensor([list(prefix) + [MASK] * 12 + list(suffix)])
-completed = sample(model, initial, steps=32)
-print(bytes(completed[0].tolist()))
-```
-
-Multiple positions revealed in one step are sampled conditionally independently using the same corrupted sequence. More denoising steps let later predictions condition on earlier reveals. The sampler uses the absorbing-mask reverse schedule directly. At temperature 1, the categorical probabilities come from the model without additional decoding heuristics.
-
-## What to learn from the implementation
-
-- **Byte modeling.** The input vocabulary has 257 entries and the output vocabulary has exactly 256. UTF-8 is simply a sequence of bytes, and the training loss counts bytes.
-- **Hierarchical computation.** Change `--patch-size` to control how much spatial resolution reaches the global network. Compare `--patch-size 1` against 4 or 8 with a matched training budget.
-- **Conditional generation.** Infill missing bytes between known text on both sides. Experiment with one sampling step versus more steps to see the effect of dependencies between missing positions.
-- **Continual adaptation.** Replace selected linear weights with persistent low-rank updates and train with the same masked loss on newly observed data, plus a replay buffer. Measure transfer and retention separately from denoising quality.
-
-The architecture supports bounded strings and short final patches. It uses fixed-size latent patches, full bidirectional denoising, and a small unoptimized sampling loop, making the code suitable as an educational baseline. A scaling study should compare model size, compute, held-out bits per byte, actual generation latency, and several seeds. Byte-level diffusion is an active research problem, particularly the reconstruction of locally dependent bytes under masking.
-
-## Files
-
-| File | Purpose |
-| --- | --- |
-| [`byte_diffusion.py`](byte_diffusion.py) | Model, corruption, loss and reverse sampler |
-| [`run.py`](run.py) | Training on a raw byte stream and checkpoint-based generation |
-| [`data/workshop.txt`](data/workshop.txt) | Tiny original sample corpus |
-| [`tests/test_byte_diffusion.py`](tests/test_byte_diffusion.py) | Numerical and behavioral checks |
+## Verify the implementation
 
 ```sh
 python -m unittest discover -s tests -v
 ```
 
-## Reading
+The tests cover corruption, the loss identity, visible-byte preservation, exact sequential sampling, parallel reveal times, and gradients through both hierarchical mixers.
 
-- Sahoo et al., [Simple and Effective Masked Diffusion Language Models](https://arxiv.org/abs/2406.07524), NeurIPS 2024. The absorbing-state objective and sampling mathematics.
-- Pagnoni et al., [Byte Latent Transformer](https://arxiv.org/abs/2412.09871), ACL 2025. Hierarchical byte computation with adaptive patch boundaries.
-- Arriola et al., [Block Diffusion](https://arxiv.org/abs/2503.09573), ICLR 2025. Factorizing longer sequences into blocks for diffusion generation.
-- Kallini et al., [Fast Byte Latent Transformer](https://arxiv.org/abs/2605.08044), 2026. Block diffusion in the local decoder of a causal byte-latent architecture.
-- Lee et al., [The Efficiency Gap in Byte Modeling](https://arxiv.org/abs/2605.12928), 2026. Compute-matched evidence of the difficulties of masked diffusion at byte resolution.
-- Constructor, [CLA-1: A General Continual Learner](https://constructoragi.com/cla-1), 2026. Recurrent representation hierarchies and persistent learning from raw experience.
-
-This project is an educational synthesis of byte hierarchy and absorbing-mask diffusion, with a recurrent latent mixer available for experimentation.
+For the literature beyond the mathematical foundations and byte architectures already linked, see [Block Diffusion](https://arxiv.org/abs/2503.09573) for variable lengths and blockwise generation, and [CLA-1](https://constructoragi.com/cla-1) for continual learning with recurrent representations. This implementation provides a small fixed-context denoiser and a generative objective that can also be used to study persistent parameter updates from experience.

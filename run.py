@@ -27,8 +27,8 @@ def batch_loss(model, stream, batch_size, rng, device):
     length = model.config.context
     starts = torch.randint(len(stream) - length + 1, (batch_size, 1), generator=rng)
     clean = stream[starts + torch.arange(length)].long()
-    noisy, t = corrupt(clean, generator=rng)
-    return diffusion_loss(model, clean.to(device), noisy.to(device), t.to(device))
+    noisy = corrupt(clean, generator=rng)
+    return diffusion_loss(model, clean.to(device), noisy.to(device))
 
 
 @torch.no_grad()
@@ -131,7 +131,8 @@ def main():
     generation.add_argument("--prefix", default="")
     generation.add_argument("--suffix", default="")
     generation.add_argument("--new-bytes", type=int)
-    generation.add_argument("--steps", type=int, default=32)
+    generation.add_argument("--steps", type=int,
+                            help="Parallel reveal rounds (default: one byte at a time)")
     generation.add_argument("--temperature", type=float, default=1.0)
     generation.add_argument("--out", type=Path)
     for command in (training, generation):
@@ -140,7 +141,7 @@ def main():
         command.add_argument("--threads", type=int, default=4)
 
     args = parser.parse_args()
-    if args.steps < 1 or args.threads < 1:
+    if (args.steps is not None and args.steps < 1) or args.threads < 1:
         parser.error("steps and threads must be positive")
     if args.command == "train" and min(args.lr, args.batch_size, args.eval_every) <= 0:
         parser.error("lr, batch-size and eval-every must be positive")

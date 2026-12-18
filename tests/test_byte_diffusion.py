@@ -1,5 +1,6 @@
 import math
 import unittest
+from itertools import combinations, permutations
 
 import torch
 from torch import nn
@@ -19,17 +20,23 @@ class FixedPrediction(nn.Module):
 class ByteDiffusionTest(unittest.TestCase):
     def test_corruption_only_masks(self):
         clean = torch.arange(N_BYTES).repeat(8, 1)
-        noisy, t = corrupt(clean, generator=torch.Generator().manual_seed(10))
-        self.assertEqual(t.shape, (8, 1))
-        self.assertTrue(((t > 0) & (t <= 1)).all())
+        noisy = corrupt(clean, generator=torch.Generator().manual_seed(10))
         self.assertTrue(((clean == noisy) | (noisy == MASK)).all())
-        self.assertTrue((noisy == MASK).any())
+        self.assertTrue((noisy == MASK).any(dim=1).all())
+
+    def test_corruption_draws_uniform_nonempty_mask_sizes(self):
+        clean = torch.zeros((4096, 4), dtype=torch.long)
+        noisy = corrupt(clean, generator=torch.Generator().manual_seed(1))
+        counts = (noisy == MASK).sum(dim=1)
+        fractions = torch.bincount(counts, minlength=5).float() / clean.shape[0]
+        self.assertEqual(fractions[0].item(), 0.0)
+        self.assertTrue(((fractions[1:] - 0.25).abs() < 0.04).all())
 
     def test_loss_only_trains_masked_targets(self):
         clean = torch.tensor([[0, 255, 10, 42]])
         noisy = torch.tensor([[0, MASK, 10, MASK]])
         logits = nn.Parameter(torch.zeros((1, 4, N_BYTES)))
-        loss = diffusion_loss(lambda _: logits, clean, noisy, torch.tensor([[0.5]]))
+        loss = diffusion_loss(lambda _: logits, clean, noisy)
         self.assertAlmostEqual(loss.item(), math.log(N_BYTES), places=5)
         loss.backward()
         self.assertTrue((logits.grad[:, ::2] == 0).all())
@@ -44,7 +51,7 @@ class ByteDiffusionTest(unittest.TestCase):
                 noisy = clean.masked_fill(torch.ones_like(clean, dtype=torch.bool), MASK)
                 logits = model(noisy)
                 self.assertEqual(logits.shape, (2, 7, N_BYTES))
-                loss = diffusion_loss(model, clean, noisy, torch.ones(2, 1))
+                loss = diffusion_loss(model, clean, noisy)
                 loss.backward()
                 self.assertTrue(torch.isfinite(loss))
                 self.assertTrue(all(p.grad is not None and torch.isfinite(p.grad).all()
@@ -53,7 +60,7 @@ class ByteDiffusionTest(unittest.TestCase):
     def test_sampler_fills_every_mask_and_preserves_conditioning(self):
         initial = torch.tensor([[0, MASK, MASK, 255, MASK, 10]])
         expected = torch.tensor([[0, 65, 65, 255, 65, 10]])
-        for steps in (1, 7, 32):
+        for steps in (None, 1, 7, 32):
             with self.subTest(steps=steps):
                 result = sample(FixedPrediction(), initial, steps=steps,
                                 generator=torch.Generator().manual_seed(0))
@@ -72,6 +79,55 @@ class ByteDiffusionTest(unittest.TestCase):
         self.assertEqual(len(fractions), 4)
         for actual, expected in zip(fractions, (1.0, 0.75, 0.5, 0.25)):
             self.assertAlmostEqual(actual, expected, delta=0.03)
+
+    def test_masked_loss_equals_random_order_likelihood(self):
+        clean = torch.tensor([[0, 1, 2]])
+        length = clean.shape[1]
+
+        def predict(state):
+            # A deliberately context-dependent categorical predictor.
+            logits = torch.zeros((*state.shape, N_BYTES), dtype=torch.float64)
+            visible = state.masked_fill(state == MASK, 0).sum(dim=1, keepdim=True)
+            position = torch.arange(length, dtype=torch.float64)
+            logits[..., 0] = visible + position / 7
+            logits[..., 1] = visible * (position + 1) / 3
+            return logits
+
+        # Enumerate the exact expectation of the training estimator.
+        masked_loss = 0.0
+        for size in range(1, length + 1):
+            for hidden in combinations(range(length), size):
+                noisy = clean.clone()
+                noisy[:, list(hidden)] = MASK
+                masked_loss += diffusion_loss(predict, clean, noisy).item() / math.comb(length, size)
+        masked_loss /= length
+
+        # Independently compute the average log loss of all generation orders.
+        random_order_loss = 0.0
+        for order in permutations(range(length)):
+            noisy = torch.full_like(clean, MASK)
+            for index in order:
+                log_probs = predict(noisy).log_softmax(dim=-1)
+                random_order_loss -= log_probs[0, index, clean[0, index]].item()
+                noisy[0, index] = clean[0, index]
+        random_order_loss /= math.factorial(length) * length
+        self.assertAlmostEqual(masked_loss, random_order_loss, places=10)
+
+    def test_sequential_reveal_preserves_joint_dependencies(self):
+        """A distribution supported on AA and BB has ambiguous marginals."""
+        def oracle(state):
+            logits = torch.full((*state.shape, N_BYTES), -torch.inf)
+            for byte in (65, 66):
+                compatible = ((state == MASK) | (state == byte)).all(dim=1, keepdim=True)
+                logits[..., byte] = torch.where(compatible, 0.0, -torch.inf)
+            return logits
+
+        initial = torch.full((512, 2), MASK)
+        sequential = sample(oracle, initial, generator=torch.Generator().manual_seed(1))
+        parallel = sample(oracle, initial, steps=1, generator=torch.Generator().manual_seed(1))
+        self.assertTrue((sequential[:, 0] == sequential[:, 1]).all())
+        validity = (parallel[:, 0] == parallel[:, 1]).float().mean().item()
+        self.assertAlmostEqual(validity, 0.5, delta=0.1)
 
 
 if __name__ == "__main__":
