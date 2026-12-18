@@ -74,31 +74,32 @@ Consider a distribution with equal probability of `AA` and `BB`. Each byte margi
 
 The number of reveal rounds controls the trade-off between parallelism and representing dependencies. At the default temperature of 1, sequential sampling exactly follows the learned conditionals for the chosen order. Parallel sampling uses a factorized approximation when a round reveals several bytes together.
 
-## 3. One network, two spatial scales
+## 3. One network, many spatial scales
 
-Individual bytes are cheap to embed, but global attention across a long byte sequence is expensive. Group contiguous bytes into fixed-size patches. Use a small local encoder, one latent vector per patch, a bidirectional latent network, and a local decoder.
+Individual bytes are cheap to embed. Aggregate adjacent representations in pairs until they reach the desired coarse resolution, then mix the coarse latents. The decoder walks down the same binary tree with a skip connection from the corresponding encoder level.
 
 ```text
-corrupted bytes   a ? c d | ? f ? h | i j ? ?    [B, T]
-                          │
-                  local encoder + pack
-                          │
-patch latents       [ p0 ]   [ p1 ]   [ p2 ]     [B, ceil(T/P), H]
-                          │
-                     latent mixer
-                          │
-contextual latents  [ h0 ]   [ h1 ]   [ h2 ]
-                          │
-                  unpack + local decoder
-                          │
-byte logits        [B, T, 256]
+                         encoder                decoder
+                         ───────                ───────
+ 1 byte per node      a ? c d ? f ? h  ────skip───  · · · · · · · ·
+                          │                              ▲
+ 2 bytes per node      [u0][u1][u2][u3] ────skip─── [  ][  ][  ][  ]
+                          │                              ▲
+ 4 bytes per node        [v0]  [v1]    ────skip───    [  ]  [  ]
+                          │                              ▲
+ 8 bytes per node           [w0]     ──coarse context──  [h0]
+                                 mix with other patches
 ```
 
-Each patch holds $P$ bytes. The local encoder processes patches with shared weights, using positional embeddings within the patch. A linear layer packs its ordered byte representations into one latent. After mixing across patches, a second linear layer unpacks each contextual latent and adds the local representations. The decoder produces a categorical distribution over 256 bytes at each position.
+For a patch size $P=2^L$, a representation at level $\ell$ summarizes an aligned contiguous group of $2^\ell$ bytes. An intermediate merge concatenates its two children and applies a learned linear map and GELU. The final merge projects to the global latent width. After mixing across patches, a learned expansion creates two child representations from each parent, adding the encoder features at that level. Each scale has its own parameters shared across all positions.
+
+The local encoder and decoder use attention within adjacent pairs of bytes, with positional embeddings within the patch. All the intermediate levels use pairwise merges and expansions. For padded length $\widetilde T=P\lceil T/P\rceil$, the total number of nodes is bounded by a geometric series, $\widetilde T + \widetilde T/2 + \widetilde T/4 + \cdots < 2\widetilde T$. Thus the pyramid work is linear in the padded number of bytes for fixed widths, even as the number of scales grows. The global attention over $\lceil T/P\rceil$ patches has quadratic cost in that smaller sequence length.
 
 The patch boundaries are fixed, so the encoder and decoder can operate entirely on the corrupted sequence. An incomplete final patch is padded with masks and cropped before returning predictions. The model accepts any positive sequence length up to its configured context length.
 
-For a fixed model width, the two attention scales have sequence-length costs of $O(TP)$ locally and $O((T/P)^2)$ globally per denoising pass. `Config(mixer="recurrent")` instead uses a bidirectional GRU across the patches, giving linear sequence-length cost for fixed patch size. It recomputes both sweeps from the visible bytes on each pass.
+`Config(mixer="recurrent")` uses a bidirectional GRU across the patches, giving linear sequence-length cost across the entire hierarchy. It recomputes both sweeps from the visible bytes on each pass.
+
+For comparison, `Config(aggregation="flat")` uses one direct packing and unpacking projection per patch, with attention over all $P$ local bytes. This also supports patch sizes that are divisors of the context length and are not powers of two. The dyadic architecture is the default. Both use the same corruption, loss, and sampler.
 
 The architecture draws inspiration from the learned byte patches of [BLT](https://arxiv.org/abs/2412.09871). [BLT-D](https://arxiv.org/abs/2605.08044) uses masked diffusion in its local byte decoder with a causal latent model. Here the entire hierarchy is bidirectional and shares the same masked objective. The experiments in [The Efficiency Gap in Byte Modeling](https://arxiv.org/abs/2605.12928) give a concrete reason to study the interaction between local representations and diffusion over byte sequences.
 
@@ -111,18 +112,18 @@ python -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
 
-python run.py train --context 64 --width 64 --layers 2 --steps 400 \
+python run.py train --context 64 --patch-size 8 --width 64 --layers 2 --steps 400 \
     --out runs/workshop.pt
 python run.py sample runs/workshop.pt --prefix 'the fox ' --new-bytes 32
 ```
 
-Use `--data path/to/corpus.txt` to train on your own raw byte stream. The final 10% is reserved for validation. Set `--mixer recurrent` to try a recurrent latent network, or `--patch-size 1` to study a denoiser without spatial compression. The driver selects CUDA, Apple MPS, or CPU automatically. Use `--device cpu` for an explicit CPU run.
+Use `--data path/to/corpus.txt` to train on your own raw byte stream. The final 10% is reserved for validation. Set `--patch-size 8` for a 1/2/4/8-byte hierarchy, `--mixer recurrent` to try a recurrent latent network, or `--aggregation flat` for direct patch packing. Setting `--patch-size 1` gives a single spatial scale. The driver selects CUDA, Apple MPS, or CPU automatically. Use `--device cpu` for an explicit CPU run.
 
 A sample can have both a prefix and a suffix. `--new-bytes` gives the exact number of unknown bytes between them. If omitted, the unknown span fills the remaining context. `--steps 32` selects parallel reveal rounds. `--out sample.bin` writes the generated bytes verbatim, while the terminal escapes invalid UTF-8.
 
 ### A reproduced miniature experiment
 
-CPU, Python 3.12, PyTorch 2.13, seed 42, 64-byte contexts, 4-byte patches, width 64, two latent layers, batch size 16.
+CPU, Python 3.12, PyTorch 2.13, seed 42, 64-byte contexts, 4-byte patches, width 64, two latent layers, batch size 16. These runs use the flat aggregation baseline.
 
 | Latent mixer | Parameters | Steps | Initial loss (bits/byte) | Final loss (bits/byte) |
 | --- | ---: | ---: | ---: | ---: |
@@ -132,10 +133,18 @@ CPU, Python 3.12, PyTorch 2.13, seed 42, 64-byte contexts, 4-byte patches, width
 
 The loss is estimated on the 338-byte validation tail of the bundled corpus, in nats divided by $\log 2$. These learning-loop checks use one seed, a repetitive corpus, and different parameter counts across the mixers. A scaling comparison would require matched parameter and compute budgets and larger held-out datasets.
 
+An eight-byte patch experiment with the same context, width, depth, seed, and 400-step budget tests the additional scales explicitly:
+
+| Aggregation | Latent mixer | Parameters | Initial loss (bits/byte) | Final loss (bits/byte) |
+| --- | --- | ---: | ---: | ---: |
+| Flat | Attention | 176,096 | 8.462 | 4.072 |
+| Dyadic (1/2/4/8 bytes) | Attention | 159,712 | 8.340 | 4.023 |
+| Dyadic (1/2/4/8 bytes) | Bidirectional GRU | 97,376 | 8.016 | 4.008 |
+
 The longer run can reproduce a three-byte infill with fixed left and right context:
 
 ```sh
-python run.py train --device cpu --context 64 --width 64 --layers 2 \
+python run.py train --device cpu --context 64 --patch-size 4 --aggregation flat --width 64 --layers 2 \
     --steps 1200 --lr 0.001 --out runs/rank-long.pt
 python run.py sample runs/rank-long.pt --device cpu --prefix 'the fox wea' \
     --suffix ' a red reed.' --new-bytes 3 --temperature 0.5

@@ -44,18 +44,63 @@ class ByteDiffusionTest(unittest.TestCase):
 
     def test_both_architectures_support_partial_patches_and_gradients(self):
         for mixer in ("attention", "recurrent"):
-            with self.subTest(mixer=mixer):
-                model = ByteDiffusion(Config(context=16, patch_size=4, byte_dim=8,
-                                             width=16, layers=2, heads=2, mixer=mixer))
-                clean = torch.randint(N_BYTES, (2, 7))
-                noisy = clean.masked_fill(torch.ones_like(clean, dtype=torch.bool), MASK)
-                logits = model(noisy)
-                self.assertEqual(logits.shape, (2, 7, N_BYTES))
-                loss = diffusion_loss(model, clean, noisy)
-                loss.backward()
-                self.assertTrue(torch.isfinite(loss))
-                self.assertTrue(all(p.grad is not None and torch.isfinite(p.grad).all()
-                                    for p in model.parameters()))
+            for aggregation in ("dyadic", "flat"):
+                with self.subTest(mixer=mixer, aggregation=aggregation):
+                    model = ByteDiffusion(Config(context=16, patch_size=4, byte_dim=8,
+                                                 width=16, layers=2, heads=2, mixer=mixer,
+                                                 aggregation=aggregation))
+                    clean = torch.randint(N_BYTES, (2, 7))
+                    noisy = torch.full_like(clean, MASK)
+                    logits = model(noisy)
+                    self.assertEqual(logits.shape, (2, 7, N_BYTES))
+                    loss = diffusion_loss(model, clean, noisy)
+                    loss.backward()
+                    self.assertTrue(torch.isfinite(loss))
+                    self.assertTrue(all(p.grad is not None and torch.isfinite(p.grad).all()
+                                        for p in model.parameters()))
+
+    def test_dyadic_levels_halve_then_double(self):
+        model = ByteDiffusion(Config(context=32, patch_size=8, byte_dim=8,
+                                     width=16, layers=1, heads=2))
+        merged, expanded = [], []
+        for layer in model.merge:
+            layer.register_forward_hook(lambda _, inputs, output: merged.append(output.shape))
+        for layer in model.expand:
+            layer.register_forward_pre_hook(lambda _, inputs: expanded.append(inputs[0].shape))
+
+        # Three patches per example, including a partial final patch.
+        logits = model(torch.full((2, 17), MASK))
+        self.assertEqual(logits.shape, (2, 17, N_BYTES))
+        self.assertEqual(merged, [(6, 4, 8), (6, 2, 8)])
+        self.assertEqual(expanded, [(6, 2, 8), (6, 4, 8)])
+
+    def test_dyadic_encoding_is_local_before_global_mixing(self):
+        model = ByteDiffusion(Config(context=16, patch_size=8, byte_dim=8,
+                                     width=16, layers=1, heads=2)).eval()
+        representations = []
+        for layer in (*model.merge, model.pack):
+            layer.register_forward_hook(
+                lambda _, inputs, output: representations.append(output.flatten(0, 1)))
+
+        before = torch.full((1, 16), MASK)
+        after = before.clone()
+        after[0, 0] = 65
+        with torch.no_grad():
+            model(before)
+            model(after)
+
+        # One changed byte affects only its ancestors before the global mixer.
+        for original, changed in zip(representations[:3], representations[3:]):
+            self.assertFalse(torch.equal(original[0], changed[0]))
+            torch.testing.assert_close(original[1:], changed[1:])
+
+    def test_patch_size_one_and_non_power_of_two(self):
+        with self.assertRaises(ValueError):
+            Config(context=12, patch_size=3)
+        for patch_size, aggregation in ((1, "dyadic"), (3, "flat")):
+            model = ByteDiffusion(Config(context=12, patch_size=patch_size, byte_dim=8,
+                                         width=16, layers=1, heads=2, aggregation=aggregation))
+            self.assertEqual(model(torch.full((1, 5), MASK)).shape, (1, 5, N_BYTES))
 
     def test_sampler_fills_every_mask_and_preserves_conditioning(self):
         initial = torch.tensor([[0, MASK, MASK, 255, MASK, 10]])

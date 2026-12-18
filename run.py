@@ -44,7 +44,8 @@ def validation_loss(model, stream, batch_size, seed, device):
 def train(args, device):
     config = Config(context=args.context, patch_size=args.patch_size,
                     byte_dim=args.byte_dim, width=args.width,
-                    layers=args.layers, heads=args.heads, mixer=args.mixer)
+                    layers=args.layers, heads=args.heads, mixer=args.mixer,
+                    aggregation=args.aggregation)
     raw = args.data.read_bytes()
     split = int(0.9 * len(raw))
     if min(split, len(raw) - split) < config.context:
@@ -89,7 +90,9 @@ def train(args, device):
 
 def generate(args, device):
     checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
-    model = ByteDiffusion(Config(**checkpoint["config"]))
+    # Earlier checkpoints used direct flat packing.
+    config = {"aggregation": "flat", **checkpoint["config"]}
+    model = ByteDiffusion(Config(**config))
     model.load_state_dict(checkpoint["weights"])
     model.to(device).eval()
 
@@ -121,6 +124,7 @@ def main():
     training.add_argument("--layers", type=int, default=3)
     training.add_argument("--heads", type=int, default=4)
     training.add_argument("--mixer", choices=["attention", "recurrent"], default="attention")
+    training.add_argument("--aggregation", choices=["dyadic", "flat"], default="dyadic")
     training.add_argument("--steps", type=int, default=500)
     training.add_argument("--batch-size", type=int, default=16)
     training.add_argument("--lr", type=float, default=3e-4)

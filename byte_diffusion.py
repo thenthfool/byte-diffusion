@@ -74,6 +74,7 @@ class Config:
     layers: int = 3
     heads: int = 4
     mixer: str = "attention"  # or "recurrent"
+    aggregation: str = "dyadic"  # or "flat"
 
     def __post_init__(self):
         if min(self.context, self.patch_size, self.byte_dim,
@@ -81,6 +82,10 @@ class Config:
             raise ValueError("Model dimensions must be positive.")
         if self.context % self.patch_size:
             raise ValueError("Context must be divisible by patch_size.")
+        if self.aggregation not in ("flat", "dyadic"):
+            raise ValueError("Aggregation must be flat or dyadic.")
+        if self.aggregation == "dyadic" and self.patch_size & (self.patch_size - 1):
+            raise ValueError("Dyadic patch sizes must be powers of two.")
         if self.mixer not in ("attention", "recurrent"):
             raise ValueError("Mixer must be attention or recurrent.")
         if self.byte_dim % self.heads or (self.mixer == "attention" and self.width % self.heads):
@@ -97,7 +102,7 @@ def _attention_block(width, heads):
 
 
 class ByteDiffusion(nn.Module):
-    """Local byte encoder -> patch mixer -> local byte decoder.
+    """Byte encoder -> dyadic aggregation -> patch mixer -> byte decoder.
 
     Both local and global networks are bidirectional. The corrupted byte
     sequence is the entire input to the denoiser.
@@ -109,7 +114,16 @@ class ByteDiffusion(nn.Module):
         self.embed = nn.Embedding(N_BYTES + 1, config.byte_dim)
         self.byte_pos = nn.Embedding(config.patch_size, config.byte_dim)
         self.encode = _attention_block(config.byte_dim, config.heads)
-        self.pack = nn.Linear(config.patch_size * config.byte_dim, config.width)
+
+        # Each intermediate level merges adjacent pairs. The last merge
+        # also changes the local width to the global latent width.
+        intermediate = max(0, config.patch_size.bit_length() - 2)
+        if config.aggregation == "flat":
+            intermediate = 0
+        self.merge = nn.ModuleList(nn.Linear(2 * config.byte_dim, config.byte_dim)
+                                   for _ in range(intermediate))
+        root_children = config.patch_size // (2 ** intermediate)
+        self.pack = nn.Linear(root_children * config.byte_dim, config.width)
 
         self.patch_pos = nn.Embedding(config.context // config.patch_size, config.width)
         if config.mixer == "attention":
@@ -120,7 +134,9 @@ class ByteDiffusion(nn.Module):
                               batch_first=True, bidirectional=True)
         self.patch_norm = nn.LayerNorm(config.width)
 
-        self.unpack = nn.Linear(config.width, config.patch_size * config.byte_dim)
+        self.unpack = nn.Linear(config.width, root_children * config.byte_dim)
+        self.expand = nn.ModuleList(nn.Linear(config.byte_dim, 2 * config.byte_dim)
+                                    for _ in range(intermediate))
         self.decode = _attention_block(config.byte_dim, config.heads)
         self.head = nn.Sequential(nn.LayerNorm(config.byte_dim),
                                   nn.Linear(config.byte_dim, N_BYTES))
@@ -136,7 +152,18 @@ class ByteDiffusion(nn.Module):
         noisy = F.pad(noisy, (0, (-length) % config.patch_size), value=MASK)
         patches = noisy.shape[1] // config.patch_size
         local = self.embed(noisy).reshape(batch * patches, config.patch_size, config.byte_dim)
-        local = self.encode(local + self.byte_pos.weight)
+        local = local + self.byte_pos.weight
+        local_group = config.patch_size
+        if config.aggregation == "dyadic":
+            local_group = min(2, local_group)
+        local = self.encode(local.reshape(-1, local_group, config.byte_dim)).reshape_as(local)
+
+        # Ascend the pyramid, retaining the representation at every scale.
+        levels = [local]
+        for merge in self.merge:
+            pairs = local.reshape(batch * patches, -1, 2 * config.byte_dim)
+            local = F.gelu(merge(pairs))
+            levels.append(local)
 
         # The expensive computation works on one vector per patch.
         latent = self.pack(local.reshape(batch, patches, -1))
@@ -146,7 +173,9 @@ class ByteDiffusion(nn.Module):
         else:
             latent = self.mix(latent)
 
-        # Give each byte both its local input and the contextual patch latent.
-        context = self.unpack(self.patch_norm(latent)).reshape_as(local)
-        logits = self.head(self.decode(local + context))
+        # Descend the pyramid, combining top-down context with local detail.
+        local = local + self.unpack(self.patch_norm(latent)).reshape_as(local)
+        for expand, skip in zip(reversed(self.expand), reversed(levels[:-1])):
+            local = skip + F.gelu(expand(local)).reshape_as(skip)
+        logits = self.head(self.decode(local.reshape(-1, local_group, config.byte_dim)))
         return logits.reshape(batch, -1, N_BYTES)[:, :length]
