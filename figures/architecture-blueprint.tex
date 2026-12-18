@@ -1,0 +1,220 @@
+\documentclass[tikz,border=0pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc,positioning}
+\definecolor{ink}{HTML}{13253A}
+\definecolor{subtle}{HTML}{4F6375}
+\definecolor{teal}{HTML}{176C73}
+\definecolor{tealfill}{HTML}{E8F5F3}
+\definecolor{violet}{HTML}{73559B}
+\definecolor{violetfill}{HTML}{F1EBF8}
+\definecolor{gold}{HTML}{A87918}
+\definecolor{goldfill}{HTML}{FCF4DD}
+\definecolor{border}{HTML}{D2DEE4}
+\definecolor{back}{HTML}{F7F9FA}
+\newcommand{\shape}[1]{\textcolor{subtle}{\(\left[#1\right]\)}}
+\newcommand{\LN}{\mathrm{LN}}
+\newcommand{\GELU}{\mathrm{GELU}}
+\newcommand{\softmax}{\mathrm{softmax}}
+\newcommand{\A}{\mathcal A}
+\newcommand{\mask}{\mathtt{MASK}}
+\renewcommand{\familydefault}{\sfdefault}
+\tikzset{
+  base/.style={rounded corners=3pt,draw=border,line width=.7pt,fill=white},
+  enc/.style={rounded corners=3pt,draw=teal,line width=.9pt,fill=tealfill,text width=10.0cm,minimum height=1.24cm,align=left,inner sep=6pt,font=\small},
+  dec/.style={rounded corners=3pt,draw=violet,line width=.9pt,fill=violetfill,text width=10.0cm,minimum height=1.24cm,align=left,inner sep=6pt,font=\small},
+  mix/.style={rounded corners=3pt,draw=gold,line width=1pt,fill=goldfill,text width=20.3cm,minimum height=1.15cm,align=center,inner sep=6pt,font=\small},
+  flow/.style={-{Latex[length=3.3mm]},draw=ink,line width=.95pt},
+  skip/.style={-{Latex[length=2.8mm]},draw=violet,dashed,line width=.9pt},
+  sect/.style={anchor=west,font=\bfseries\large,text=ink},
+  info/.style={anchor=north west,text width=12.8cm,align=left,font=\small,inner sep=0pt,text=ink},
+  body/.style={anchor=north west,align=left,font=\small,inner sep=0pt,text=ink}
+}
+\begin{document}
+\begin{tikzpicture}[x=1cm,y=1cm,text=ink]
+\path[use as bounding box] (0,0) rectangle (41,28.3);
+\fill[back] (0,0) rectangle (41,28.3);
+
+% Header ---------------------------------------------------------------------
+\node[anchor=west,font=\bfseries\fontsize{27}{30}\selectfont] at (0.8,27.42)
+  {Byte Diffusion: implementation blueprint};
+\node[anchor=east,font=\small,text=subtle] at (40.2,27.42)
+  {\texttt{byte\_diffusion.py}\quad Reference architecture};
+\node[anchor=west,font=\normalsize,text=subtle] at (0.85,26.61)
+  {A time-independent denoiser over raw bytes, with dyadic aggregation and random-order generation.};
+\draw[base,fill=white] (.8,25.05) rectangle (40.2,26.08);
+\node[anchor=west,font=\small] at (1.12,25.72)
+  {\textbf{Default configuration}\quad \(C=128,\ P=4,\ d=32,\ D=128,\ N=3,\ a=4\);\quad dyadic, attention.};
+\node[anchor=west,font=\small,text=subtle] at (1.12,25.31)
+  {\(B\) batch;\ \(T\) input bytes;\ \(C\) maximum context;\ \(P=2^L\) patch size;\ \(J=\lceil T/P\rceil\) patches;\ \(d,D\) local/coarse widths;\ \(N,a\) mixer layers/heads.\qquad \(P\mid C\); attention widths divisible by \(a\); recurrent \(D\) even.};
+
+% Main architecture panel ----------------------------------------------------
+\draw[base] (.8,8.83) rectangle (25.35,24.75);
+\node[sect] at (1.12,24.31) {1\quad Denoiser (illustrated with \(P=8,\ L=3\))};
+\node[anchor=west,font=\small\bfseries,text=teal] at (1.3,23.78) {ENCODER};
+\node[anchor=east,font=\small\bfseries,text=violet] at (24.85,23.78) {DECODER};
+\node[enc] (input) at (6.62,22.91) {
+  \textbf{Input / pad}\qquad \shape{B,T}\(\longrightarrow\)\shape{B,JP}\\
+  Integer IDs 0--255; mask 256. Pad right with masks to a multiple of \(P\).
+};
+\node[dec] (output) at (19.42,22.91) {
+  \textbf{Prediction head / crop}\qquad \shape{B,T,256}\\
+  \(\LN(d)\ \to\ \mathrm{Linear}(d,256)\); reshape to \shape{B,JP,256}, crop first \(T\).
+};
+\node[enc,minimum height=1.9cm] (embed) at (6.62,20.93) {
+  \textbf{Embed and local encode}\\
+  Learned \(\mathrm{Embedding}(257,d)\); reshape \shape{BJ,P,d}, add learned byte positions \shape{P,d}.\\
+  Group \(g=\min(2,P)\), reshape \shape{BJP/g,g,d}; apply one \(\A_d\) block, restore patch shape.
+};
+\node[dec,minimum height=1.9cm] (decode) at (19.42,20.93) {
+  \textbf{Local decode}\\
+  Group \(g=\min(2,P)\), reshape \shape{BJP/g,g,d}.\\
+  Apply one \(\A_d\) block with its own parameters. Pass its output to prediction head.
+};
+\node[enc] (h0) at (6.62,18.88) {
+  \textbf{Byte-scale features \(h^0\)}\qquad \shape{BJ,8,d}\\
+  Save for the corresponding skip connection.
+};
+\node[dec] (d0) at (19.42,18.88) {
+  \textbf{Byte-scale context \(u^0\)}\qquad \shape{BJ,8,d}\\
+  \(u^0=h^0+\mathrm{reshape}(\GELU(\mathrm{Linear}_\downarrow^{0}(u^1)))\).
+};
+\node[enc] (h1) at (6.62,17.09) {
+  \textbf{Merge adjacent pairs \(\rightarrow h^1\)}\qquad \shape{BJ,4,d}\\
+  Reshape \shape{BJ,4,2d}; \(\mathrm{Linear}_\uparrow^{0}(2d,d)\), GELU; save \(h^1\).
+};
+\node[dec] (d1) at (19.42,17.09) {
+  \textbf{Expand pairs \(\rightarrow u^1\)}\qquad \shape{BJ,4,d}\\
+  \(u^1=h^1+\mathrm{reshape}(\GELU(\mathrm{Linear}_\downarrow^{1}(u^2)))\).
+};
+\node[enc] (h2) at (6.62,15.30) {
+  \textbf{Merge adjacent pairs \(\rightarrow h^2\)}\qquad \shape{BJ,2,d}\\
+  Reshape \shape{BJ,2,2d}; \(\mathrm{Linear}_\uparrow^{1}(2d,d)\), GELU; save \(h^2\).
+};
+\node[dec] (d2) at (19.42,15.30) {
+  \textbf{Coarsest local context \(u^2\)}\qquad \shape{BJ,2,d}\\
+  \(u^2=h^2+\mathrm{reshape}(\mathrm{Linear}_{\mathrm{unpack}}(\LN(c)))\).
+};
+\node[enc,minimum height=1.45cm] (pack) at (6.62,13.34) {
+  \textbf{Pack root \(r\)}\qquad \shape{B,J,D}\\
+  Reshape \shape{B,J,2d}; \(\mathrm{Linear}(2d,D)\); add learned patch positions \shape{C/P,D} sliced to \(J\).
+};
+\node[dec,minimum height=1.45cm] (unpack) at (19.42,13.34) {
+  \textbf{Unpack root}\\
+  \(\LN(D)\) on mixed latents \(c\), then \(\mathrm{Linear}(D,2d)\).\\
+  Reshape to \shape{BJ,2,d}; combine with encoder skip \(h^2\).
+};
+\node[mix] (global) at (13.02,10.71) {
+  \textbf{GLOBAL MIXER}\qquad \(r\mapsto c\in\mathbb R^{B\times J\times D}\)\\
+  Choose \(N\) bidirectional attention blocks \(\A_D\) or the stacked bidirectional GRU with residual (details at right).
+};
+\draw[flow] (input.south)--(embed.north);
+\draw[flow] (embed.south)--(h0.north);
+\draw[flow] (h0.south)--(h1.north);
+\draw[flow] (h1.south)--(h2.north);
+\draw[flow] (h2.south)--(pack.north);
+\draw[flow] (pack.south)--(pack.south |- global.north);
+\draw[flow] (unpack.south |- global.north)--(unpack.south);
+\draw[flow] (unpack.north)--(d2.south);
+\draw[flow] (d2.north)--(d1.south);
+\draw[flow] (d1.north)--(d0.south);
+\draw[flow] (d0.north)--(decode.south);
+\draw[flow] (decode.north)--(output.south);
+\foreach \i in {0,1,2} {
+  \draw[skip] (h\i.east)--node[above,font=\scriptsize,text=violet]{add skip} (d\i.west);
+}
+\node[anchor=west,font=\small,text=subtle] at (1.35,9.65)
+  {General dyadic case: \(h^\ell\) has \(P/2^\ell\) nodes per patch; use \(\max(L-1,0)\) intermediate merges/expands. Each expand is \(\mathrm{Linear}(d,2d)\).};
+\node[anchor=west,font=\small,text=subtle] at (1.35,9.16)
+  {Flat variant: \(g=P\), omit intermediate levels, pack \(Pd\to D\), unpack \(D\to Pd\), add \(h^0\). For \(P=1\), \(g=1\), direct \(d\leftrightarrow D\).};
+
+% Operator details ------------------------------------------------------------
+\draw[base] (25.72,8.83) rectangle (40.2,24.75);
+\node[sect] at (26.05,24.31) {2\quad Mixer and local block details};
+
+\draw[rounded corners=3pt,draw=teal,fill=tealfill,line width=.7pt] (26.08,16.00) rectangle (39.84,23.72);
+\node[info] at (26.39,23.44) {
+  {\bfseries\color{teal}Transformer block \(\A_w\) (local or global)}\\[4pt]
+  Input sequence \(X\) of width \(w\); two pre-norm residual sublayers.\\[5pt]
+  \(\displaystyle Y=X+\mathrm{MHA}(\LN(X)),\quad
+  \A_w(X)=Y+\mathrm{MLP}(\LN(Y)).\)\\[6pt]
+  For each head, \(Z=\LN(X)\), \(d_h=w/a\):\\[4pt]
+  \(\displaystyle Q=ZW_Q+b_Q,\ K=ZW_K+b_K,\ V=ZW_V+b_V\)\\[5pt]
+  \(\displaystyle H=\softmax\!\left(\frac{QK^\top}{\sqrt{d_h}}\right)V.\)\\[6pt]
+  Concatenate \(a\) heads and apply learned output projection. Row-wise softmax; bidirectional attention.\\[4pt]
+  \(\mathrm{MLP}=\mathrm{Linear}(w,4w)\to\GELU\to\mathrm{Linear}(4w,w)\).\\[5pt]
+  \texttt{TransformerEncoderLayer}: \texttt{norm\_first=True}, \texttt{batch\_first=True}, dropout 0, GELU, affine biases.\\[4pt]
+  Local: one block each at width \(d\); mixer: \(N\) independent blocks at \(D\).\\[3pt]
+  PyTorch default initialization; affine LayerNorm (\(\epsilon=10^{-5}\)); biases enabled.
+};
+
+\draw[rounded corners=3pt,draw=violet,fill=violetfill,line width=.7pt] (26.08,9.18) rectangle (39.84,15.70);
+\node[info] at (26.39,15.42) {
+  {\bfseries\color{violet}Alternative coarse mixer: bidirectional GRU}\\[4pt]
+  \(\mathrm{GRU}(D,D/2,N,\ \texttt{bidirectional=True},\ \texttt{batch\_first=True})\)\\
+  Zero initial states, dropout 0. Two directions of width \(D/2\), with independent parameters. Input \(x\), old state \(h\):\\[4pt]
+  \(\begin{aligned}
+  s&=\sigma(W_{is}x+b_{is}+W_{hs}h+b_{hs}),\\
+  z&=\sigma(W_{iz}x+b_{iz}+W_{hz}h+b_{hz}),\\
+  n&=\tanh(W_{in}x+b_{in}+s\odot(W_{hn}h+b_{hn})),\\
+  h'&=(1-z)\odot n+z\odot h.
+  \end{aligned}\)\\[5pt]
+  Forward/backward sweeps read the patches in opposite directions. Additional layers read concatenated previous-layer outputs.\\[4pt]
+  Final mixed latent \(c_j=r_j+[g_j^\rightarrow;g_j^\leftarrow]\).\\[4pt]
+  The \(g\)'s are top-layer states at patch \(j\). Recompute both sweeps for each corrupted input.
+};
+
+% Training and sampling ------------------------------------------------------
+\draw[base] (.8,.7) rectangle (20.33,8.43);
+\node[sect] at (1.12,7.98) {3\quad Training: hide a uniform subset and predict it};
+
+\node[body,text width=18.5cm] at (1.19,7.49) {
+  {\bfseries Corruption, independently for each training example.}\\[3pt]
+  \(x\in\{0,\ldots,255\}^T\) is a contiguous raw-byte window. Draw \(k\sim\mathrm{Uniform}\{1,\ldots,T\}\).
+  Assign each position a distinct uniformly permuted rank from \(0\) to \(T-1\).
+  \(M=\{i:\mathrm{rank}_i<k\}\), and \(z_i=256\) for \(i\in M\), otherwise \(z_i=x_i\).
+};
+\draw[rounded corners=3pt,draw=teal,fill=tealfill,line width=.7pt] (1.22,3.88) rectangle (19.92,5.75);
+\node[align=center,text width=18cm,font=\small] at (10.57,4.81) {
+  {\bfseries One joint loss for the entire denoiser}\\[3pt]
+  \(\displaystyle
+  \mathcal L(\theta)=\frac{1}{B}\sum_{b=1}^{B}\frac{1}{\max(1,|M_b|)}
+    \sum_{i\in M_b}-\log\softmax(o_{b,i,:})_{x_{b,i}}.
+  \)
+  \quad \(o=\mathrm{model}_\theta(z)\).
+};
+\node[body,text width=18.5cm] at (1.19,3.53) {
+  The uniform mask-size distribution integrates the continuous absorbing-mask noise time out of its negative ELBO. It also gives the expected negative log-likelihood per byte over uniformly random reveal orders. All embeddings, local blocks, aggregation, mixers, expansions, and output head receive gradients.\\[5pt]
+  {\bfseries Reference trainer:} AdamW (PyTorch defaults, lr \(3\cdot10^{-4}\)), gradient norm clip 1.0, random \(C\)-byte windows, batch 16, seed 42; final 10\% of bytes held out. Report validation loss divided by \(\log 2\) in bits/byte.
+};
+
+\draw[base] (20.70,.7) rectangle (40.2,8.43);
+\node[sect] at (21.03,7.98) {4\quad Sampling: reveal unknown bytes};
+
+\node[body,text width=18.4cm] at (21.09,7.49) {
+  {\bfseries Input:} an arbitrary partially masked string \(z\) of length \(T\leq C\). Known byte values remain fixed.\\[4pt]
+  {\bfseries Sequential (default):} assign unique random ranks \(0,\ldots,T-1\) per row as reveal times.\\
+  {\bfseries Parallel:} for \(S\) rounds, assign each position an independent uniform time \(0,\ldots,S-1\).
+};
+\draw[rounded corners=3pt,draw=violet,fill=violetfill,line width=.7pt] (21.12,2.88) rectangle (39.84,5.80);
+\node[anchor=north west,text width=18cm,align=left,font=\small\ttfamily,inner sep=0pt] at (21.45,5.53) {
+  state = initial.clone()\\
+  for step in range(rounds):\\
+  \hspace{1em} reveal = (state == MASK) \& (reveal\_at == step)\\
+  \hspace{1em} if reveal.any():\\
+  \hspace{2em} logits = model(state)[reveal] / temperature\\
+  \hspace{2em} state[reveal] = categorical(softmax(logits, dim=-1))\\
+  return state
+};
+\node[body,text width=18.4cm] at (21.09,2.62) {
+  Run inference without gradients, skipping empty rounds. Revealed bytes persist. Default temperature \(1\). Sequential generation realizes a random-order chain-rule model; parallel draws within a round factorize the conditional predictions.
+};
+
+\node[anchor=west,font=\scriptsize,text=subtle] at (.85,.31)
+  {\(BJ=B\cdot J\). All tensors are batch-first. Linear maps act on the last axis. \([x;y]\) denotes concatenation.};
+\node[anchor=east,font=\scriptsize,text=subtle] at (40.15,.31)
+  {Editable source: \texttt{figures/architecture-blueprint.tex}};
+\end{tikzpicture}
+\end{document}

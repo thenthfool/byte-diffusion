@@ -8,6 +8,8 @@ Everything essential is in [byte_diffusion.py](byte_diffusion.py). The diffusion
 
 [**Byte Diffusion from First Principles (PDF)**](docs/byte-diffusion-theory.pdf) derives the training objective, explains sampling with worked examples, and writes out the encoder, mixers, and decoder mathematically. [Editable LaTeX source](docs/byte-diffusion-theory.tex).
 
+[**Implementation blueprint (PDF)**](figures/architecture-blueprint.pdf) is a zoomable, single-page reimplementation guide with tensor shapes, default configuration, every encoder and decoder operation, both latent mixers, and the training and sampling algorithms. [High-resolution PNG](figures/architecture-blueprint.png) · [Editable TikZ source](figures/architecture-blueprint.tex).
+
 ![Byte Diffusion combines a dyadic encoder and skip-connected decoder with masked training and random-order generation.](figures/byte-diffusion.png)
 
 ## The library
