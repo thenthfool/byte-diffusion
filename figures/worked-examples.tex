@@ -1,0 +1,122 @@
+\documentclass[tikz,multi=tikzpicture,border=0pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc}
+\definecolor{ink}{HTML}{162B42}
+\definecolor{muted}{HTML}{526879}
+\definecolor{teal}{HTML}{1B777A}
+\definecolor{tealfill}{HTML}{E8F5F3}
+\definecolor{violet}{HTML}{7455A0}
+\definecolor{violetfill}{HTML}{F2ECF8}
+\definecolor{gold}{HTML}{A67A18}
+\definecolor{goldfill}{HTML}{FCF3DC}
+\definecolor{border}{HTML}{CDDAE1}
+\definecolor{canvas}{HTML}{F7FAFB}
+\definecolor{imagebg}{RGB}{20,20,20}
+\definecolor{imagered}{RGB}{220,40,40}
+\renewcommand{\familydefault}{\sfdefault}
+\tikzset{panel/.style={draw=border,fill=white,rounded corners=3pt},
+  known/.style={draw=teal,fill=tealfill,text=ink,minimum width=.72cm,minimum height=.65cm,inner sep=0pt,font=\ttfamily\bfseries},
+  hidden/.style={known,draw=violet,fill=violetfill,text=violet},
+  revealed/.style={known,draw=gold,fill=goldfill},
+  arrow/.style={-{Latex[length=2mm]},draw=muted,line width=.7pt},
+  note/.style={anchor=west,font=\small,text=muted},
+  heading/.style={anchor=west,font=\large\bfseries,text=ink},
+  sub/.style={anchor=west,font=\bfseries,text=teal},
+  caption/.style={font=\small,text=muted,align=center},
+  label/.style={font=\small,text=muted,anchor=west}}
+\newcommand{\framepage}[2]{\path[use as bounding box] (0,0) rectangle (18,#1);\fill[canvas] (0,0) rectangle (18,#1);\node[heading] at (.35,#1-.4) {#2};}
+% One row of four indexed byte cells. Each entry is label / cell style.
+\newcommand{\bytes}[3]{\foreach \value/\kind [count=\i from 0] in {#3}{\node[\kind] at ({#1+\i*.74},#2) {\value};}}
+\begin{document}
+% 1. Shared masked-training and sequential sampling example.
+\begin{tikzpicture}[x=1cm,y=1cm,text=ink]
+\framepage{8.15}{Masked diffusion on four raw bytes}
+\node[note] at (.35,7.34) {ASCII example. Every hidden position uses input ID 256. The output vocabulary has 256 values (0--255).};
+\draw[panel] (.35,3.79) rectangle (17.65,6.97);
+\node[sub] at (.65,6.59) {TRAIN};
+\node[caption] at (2.14,6.0) {Clean $x$};
+\bytes{1.03}{5.46}{F/known,O/known,X/known,!/known}
+\foreach \v [count=\i from 0] in {70,79,88,33}{\node[caption] at ({1.03+\i*.74},4.94){\v};}
+\draw[arrow] (3.75,5.46)--(4.92,5.46) node[midway,above,font=\scriptsize]{hide};
+\node[caption] at (6.55,6.0) {Corrupted $z_M$};
+\bytes{5.44}{5.46}{F/known,?/hidden,?/hidden,!/known}
+\node[caption] at (6.55,4.94) {$M=\{2,3\}$ (1-based)};
+\draw[arrow] (8.13,5.46)--(9.27,5.46);
+\node[draw=teal,fill=tealfill,rounded corners=3pt,minimum width=2.6cm,minimum height=1.2cm,align=center] (net) at (10.68,5.46) {Denoiser\\$4\times256$ logits};
+\draw[arrow] (12.02,5.46)--(12.73,5.46);
+\node[anchor=west,font=\small,align=left] at (12.85,5.54) {$p_\theta(O\mid z_M)=0.8$\\$p_\theta(X\mid z_M)=0.5$};
+\node[anchor=west,font=\small,text=violet] at (12.85,4.89) {Only hidden targets enter loss.};
+\node[anchor=west,font=\small] at (.68,4.22) {$k\sim\mathrm{Uniform}\{1,2,3,4\}$, then choose $M$ uniformly.};
+\node[anchor=east,font=\small] at (17.3,4.22) {$-\frac{\log 0.8+\log 0.5}{2}=0.4581$ nats/hidden byte.};
+\draw[panel] (.35,.35) rectangle (17.65,3.56);
+\node[sub] at (.65,3.15) {GENERATE};
+\node[caption] at (3.12,2.64) {Supplied state};
+\bytes{2.01}{2.09}{F/known,?/hidden,?/hidden,!/known}
+\draw[arrow] (4.85,2.09)--(7.05,2.09) node[midway,above,font=\scriptsize]{reveal 3};
+\node[caption] at (8.87,2.64) {Condition again};
+\bytes{7.76}{2.09}{F/known,?/hidden,X/revealed,!/known}
+\draw[arrow] (10.60,2.09)--(12.8,2.09) node[midway,above,font=\scriptsize]{reveal 2};
+\node[caption] at (14.62,2.64) {Sampled completion};
+\bytes{13.51}{2.09}{F/known,O/revealed,X/revealed,!/known}
+\node[note] at (.68,.91) {Visible bytes are fixed. A fresh prediction uses all revealed bytes.};
+\node[note] at (.68,.56) {The hidden order and probabilities here are illustrative. Each draw is categorical.};
+\end{tikzpicture}
+% 2. Segment mask counts and fixed patch geometry.
+\begin{tikzpicture}[x=1cm,y=1cm,text=ink]
+\framepage{8.25}{Structured records: corruption and patch alignment}
+\draw[panel] (.35,4.02) rectangle (17.65,7.54);
+\node[sub] at (.65,7.14) {INDEPENDENT MASK COUNTS};
+% The actual image pattern from e1: a 4x4 cross in the top left of an 8x8 image.
+\foreach \y in {0,...,7}{\foreach \x in {0,...,7}{
+\pgfmathtruncatemacro{\red}{(\x<4)&&(\y<4)&&((\x==1)||(\y==1))}
+\ifnum\red=1\fill[imagered] ({.79+\x*.22},{6.69-\y*.22}) rectangle ++(.216,-.216);\else\fill[imagebg] ({.79+\x*.22},{6.69-\y*.22}) rectangle ++(.216,-.216);\fi}}
+\node[caption,anchor=west] at (2.85,6.35) {Image $8\times8\times3$};
+\node[anchor=west,font=\small] at (2.85,5.98) {192 RGB bytes};
+\node[caption,anchor=west] at (2.85,5.49) {$k_I=0$ in example};
+\draw[arrow] (6.0,5.88)--(7.20,5.88);
+\node[draw=violet,fill=violetfill,rounded corners=2pt,minimum width=4.5cm,minimum height=.72cm,font=\ttfamily] at (9.65,6.15) {? ? ? \ldots\ ?};
+\node[caption] at (9.65,5.59) {28 caption bytes hidden ($k_C=28$)};
+\node[anchor=west,font=\small] at (12.25,6.14) {Target:};
+\node[anchor=west,font=\ttfamily\small,text=teal] at (12.25,5.76) {red cross top left};
+\node[anchor=west,font=\small,text=muted] at (12.25,5.39) {Padded with 10 spaces};
+\node[note] at (.68,4.34) {Sample mask counts separately. Occasionally leave one segment visible to condition the other.};
+\draw[panel] (.35,.35) rectangle (17.65,3.8);
+\node[sub] at (.65,3.4) {FIXED FOUR-BYTE PATCHES};
+\node[label] at (.65,2.60) {Packed};
+\bytes{3.0}{2.60}{A/known,B/known,C/known,F/revealed}
+\bytes{6.22}{2.60}{O/revealed,X/revealed,!/revealed,00/known}
+\node[label] at (.65,1.55) {Aligned};
+\bytes{3.0}{1.55}{A/known,B/known,C/known,00/known}
+\bytes{6.22}{1.55}{F/revealed,O/revealed,X/revealed,!/revealed}
+\node[caption] at (4.11,3.08) {Patch 0};\node[caption] at (7.33,3.08) {Patch 1};
+\node[anchor=west,font=\small,align=left] at (10.15,2.60) {The same four-byte span crosses\\a patch boundary.};
+\node[anchor=west,font=\small,align=left] at (10.15,1.55) {Padding keeps the span at local\\positions 0--3 in one patch.};
+\node[note] at (.68,.70) {Gold = the same byte span. 00 = explicit NUL padding in the record, distinct from MASK.};
+\end{tikzpicture}
+% 3. Guidance and distillation, a categorical numerical example.
+\begin{tikzpicture}[x=1cm,y=1cm,text=ink]
+\framepage{8.25}{Selective guidance at two masked positions}
+\node[note] at (.35,7.43) {Same denoiser, same partial reply. Compare distributions with the instruction present and blanked.};
+\draw[panel] (.35,4.76) rectangle (17.65,7.1);
+\node[anchor=west,font=\small] at (.68,6.64) {Prompt: Use kebab-case.};
+\node[anchor=west,font=\small] at (.68,6.24) {Partial reply:};
+\foreach \v/\k [count=\i from 0] in {f/known,i/known,?/hidden,e/known,?/hidden,n/known,a/known,m/known,e/known}{\node[\k] at ({5.0+\i*.74},6.22){\v};}
+\draw[arrow] (6.48,5.86)--(6.48,5.30);
+\draw[arrow] (7.96,5.86)--(7.96,5.30);
+\node[caption,anchor=east] at (6.29,5.29) {position 3};
+\node[caption,anchor=west] at (8.15,5.29) {position 5};
+\node[anchor=west,font=\small,text=muted] at (12.0,6.2) {$q_w(b)\propto p_c(b)^w p_0(b)^{1-w}$};
+\node[note] at (.68,4.99) {Example: weight $w=3$, temperature 1. Toy distributions are limited to the shown candidate bytes.};
+\draw[panel] (.35,1.42) rectangle (8.9,4.53);
+\draw[panel] (9.1,1.42) rectangle (17.65,4.53);
+\node[sub] at (.65,4.17) {POSITION 3: LETTER};
+\node[sub] at (9.4,4.17) {POSITION 5: SEPARATOR};
+\node[anchor=west,font=\small] at (.75,3.25) {\begin{tabular}{lrrr}Byte & Blank $p_0$ & Prompt $p_c$ & Used\\\hline108 (\texttt{l}) & .97 & .98 & .98\\120 (\texttt{x}) & .03 & .02 & .02\end{tabular}};
+\node[anchor=west,font=\small] at (9.5,3.19) {\begin{tabular}{lrrrr}Byte & Blank $p_0$ & Prompt $p_c$ & Raw $q_3$ & Used\\\hline95 (\texttt{\_}) & .80 & .45 & .0001 & .034\\45 (\texttt{-}) & .19999 & .545 & .0032 & .966\\120 (\texttt{x}) & .00001 & .005 & .9967 & 0\end{tabular}};
+\node[anchor=west,font=\small,align=left] at (.75,1.94) {TV $=.01 < .1$; the gate uses $p_c$.\\The prompt has little effect on this letter.};
+\node[anchor=west,font=\small,align=left] at (9.5,1.94) {TV $=.35$; guide, then exclude $p_c<.01$.\\Renormalization removes the implausible byte.};
+\node[anchor=west,font=\small,text=muted] at (.55,.97) {Across all hidden positions, sample from the chosen distribution or use it as a student target.};
+\node[anchor=west,font=\small,text=muted] at (.55,.55) {Soft distillation: minimize $-\sum_b q(b)\log p_\phi(b\mid z_M)$. Hard distillation: train on sampled teacher completions.};
+\end{tikzpicture}
+\end{document}

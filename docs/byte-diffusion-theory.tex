@@ -43,35 +43,42 @@
 \DeclareMathOperator{\LN}{LN}
 \begin{document}
 \color{ink}
+\hypersetup{pageanchor=false}
+\begin{titlepage}
+\thispagestyle{empty}
+\vspace*{0.32in}
 {\sffamily\bfseries\color{teal}\small A FROM-SCRATCH GUIDE TO THE REFERENCE LIBRARY}
 
-{\sffamily\bfseries\fontsize{29}{33}\selectfont Byte Diffusion\\[2pt]from First Principles}
+\vspace{0.1in}
+{\sffamily\bfseries\fontsize{41}{45}\selectfont Byte Diffusion\\[2pt]from First Principles\par}
 
-{\large\color{muted}How to hide, predict, and reveal bytes with a multiscale neural network}
+\vspace{0.1in}
+{\Large\color{muted}How to hide, predict, and reveal bytes with a multiscale neural network\par}
 
-\vspace{0.15in}
-\hrule height 0.6pt
-\vspace{0.10in}
+\vspace{0.33in}
+\includegraphics[width=\linewidth]{../figures/conditional-mosaic.png}
+
+\vspace{0.13in}
+Visible information provides clues to missing information. A byte-level diffusion model learns these conditional relationships directly from data, whether the record contains text, an image, or both.
+
+\vfill
+{\small\sffamily\color{teal}\href{https://github.com/thenthfool/byte-diffusion}{github.com/thenthfool/byte-diffusion}\par}
+\end{titlepage}
+\setcounter{page}{1}
+\hypersetup{pageanchor=true}
 
 \section{A model of missing information}
 
-Let's start with a tiny string of bytes. Suppose that our data is the ASCII text \texttt{ABCD}. We hide two positions and ask a neural network to predict their values.
+Let's start with the ASCII bytes \texttt{FOX!}. We hide two positions and ask a neural network to predict their values. Its output has 256 logits at every position. The question mark denotes the extra input symbol \(\mask=256\).
 
-\[
-\boxed{\mathtt{A\ B\ C\ D}}\quad\longrightarrow\quad
-\boxed{\mathtt{A\ ?\ C\ ?}}\quad\longrightarrow\quad
-\begin{array}{c}
-p_\theta(\text{byte at position 2}\mid \mathtt{A?C?})\\
-p_\theta(\text{byte at position 4}\mid \mathtt{A?C?})
-\end{array}
-\]
-
-Each predicted distribution has exactly 256 entries, one for every possible byte. The question mark in the example stands for the additional input symbol \(\mask=256\).
+\begin{center}
+\includegraphics[width=\linewidth,page=1]{../figures/worked-examples.pdf}
+\end{center}
 
 In the library, a whole training step fits in a few lines:
 
 \begin{lstlisting}
-clean = torch.tensor([list(b"ABCD")])
+clean = torch.tensor([list(b"FOX!")])
 noisy = corrupt(clean)
 loss = diffusion_loss(model, clean, noisy)
 
@@ -80,15 +87,7 @@ loss.backward()
 optimizer.step()
 \end{lstlisting}
 
-Here is the interesting part. We draw the number of missing bytes uniformly from one through the full sequence length. Then we draw a subset of that size uniformly. The loss averages the prediction errors of just those missing bytes.
-
-For example, imagine the network assigned probabilities \(0.8\) to the hidden B and \(0.5\) to the hidden D. Its loss for this example is
-\[
--\frac{\log 0.8+\log 0.5}{2}=0.4581\ \text{nats per predicted byte}.
-\]
-A uniformly random prediction over all 256 byte values has loss \(\log 256=8\log 2\) nats, or exactly 8 bits per byte.
-
-\textbf{The training target is a family of conditional distributions.} Given a string with unknown entries, the network predicts the value of each unknown entry. We will see why this very small program is a diffusion model.
+The loss averages prediction errors over missing positions. A uniformly random prediction over all 256 values has loss \(\log 256=8\log 2\) nats, or 8 bits per byte. The training target is a family of conditional distributions. The corruption and sampler can be written independently of the choice of neural network that predicts them.
 
 \clearpage
 \section{Integrating out diffusion time}
@@ -195,7 +194,9 @@ Let \(J=\lceil T/P\rceil\) be the number of patches and \(\widetilde T=JP\) the 
 \underbrace{T\times 256}_{\text{byte logits}}.
 \]
 
-The encoder reads the corrupted sequence, including mask symbols. A partial final patch is padded with masks, and the output predictions are cropped back to the original length. The boundaries of all groups are fixed by position.
+The encoder reads the corrupted sequence, including mask symbols. A partial final patch is padded with masks, and the output predictions are cropped back to the original length. All groups are determined by position. Dyadic grouping is a simple architectural choice that gives predictable tensor shapes, independent of the choice of diffusion objective.
+
+See the accompanying \href{https://github.com/thenthfool/byte-diffusion/blob/main/figures/architecture-blueprint.pdf}{implementation blueprint} for the complete tensor shapes, operators and matching skip connections. The figure above gives the overview. The equations on the following two pages specify the transformations.
 
 \clearpage
 \section{Encoder and latent mixer}
@@ -260,7 +261,7 @@ The intermediate expansions repeat the same idea:
 =\concat{h_{j,2i}^{(\ell)}}{h_{j,2i+1}^{(\ell)}}+
 \GELU\!\left(W^\downarrow_\ell d_{j,i}^{(\ell+1)}+b^\downarrow_\ell\right).
 \]
-Each \(W^\downarrow_\ell\) maps a local parent vector to its two children. The skips preserve fine-resolution features while bringing in coarse context.
+Each \(W^\downarrow_\ell\) maps a local parent vector to its two children. For each child, the decoder adds a new vector of width \(d\) to the saved encoder vector of width \(d\). This elementwise sum preserves the information associated with the same position and resolution in the tree. The saved features come from the \emph{corrupted} input, so a masked byte's true value is still unknown.
 
 A final local attention block over byte pairs, layer normalization, and a linear prediction head produce the logit vector \(o_i\in\R^{256}\) at each byte. The categorical probability of a value \(b\) is
 \[
@@ -293,6 +294,69 @@ The number of tree nodes is
 For fixed local and global widths, bottom-up aggregation and top-down expansion each require linear work in the padded sequence length. Pair-local attention is also linear in that length. The coarse attention costs \(O(J^2)\) in the number of patches, while a coarse GRU costs \(O(J)\). These are costs for a single denoising pass; generation uses multiple passes.
 
 \clearpage
+\section{Experiments with structured byte streams}
+
+The corruption process determines which parts of a structured byte record the model learns to reconstruct from the others.
+
+\begin{center}
+\includegraphics[width=.94\linewidth,page=2]{../figures/worked-examples.pdf}
+\end{center}
+
+\subsection{Independent corruption by segment}
+
+One mask count for a whole record tends to hide similar fractions of a caption and its image. With separate mask sets $M_j$ for disjoint segments, corrupt the entire record to $z$ and minimize
+\[
+\E_{M_1,\ldots,M_J}\!\left[\sum_{j=1}^J\frac{\sum_{i\in M_j}-\log p_\theta(x_i\mid z)}{\max(1,|M_j|)}\right].
+\]
+This is a segment-balanced objective with its own masking distribution. Equation~\ref{eq:discrete} instead uses a single uniform mask count for the complete record.
+
+\begin{center}
+\small
+\begin{tabular}{lrr}
+\toprule
+Training corruption and loss & Image $\to$ caption & Caption $\to$ image\\
+\midrule
+Whole record & 8\% & 11\%\\
+Separate segment losses & 14\% & 13\%\\
+Independent mask counts + segment losses & 48\% & 74\%\\
+Also leave a segment visible in some examples & 50\% & 83\%\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+These results are three-seed averages from Plover's separate exploratory byte lab, using $8\times8$ RGB images, with 12 held-out shape, color and placement combinations. Caption accuracy measures exact byte match. Image accuracy measures nearest-template identification.
+
+\subsection{The importance of patch alignment}
+
+In a naming task, padding segments to four-byte boundaries raised exact reply accuracy from 11\% to 96\% at the same training budget (three seeds). Both layouts achieved 99--100\% broad style accuracy. This motivates testing shifted or overlapping patch grids.
+
+\clearpage
+\section{Guidance and persistent adaptation}
+
+Consider a denoiser trained on records where an instruction is frequently ignored in favor of a default behavior. Evaluate the model with the instruction present and with it replaced by a blank, giving conditional byte probabilities $p_c$ and $p_0$. We can amplify the effect of the instruction through a guided distribution
+\[
+q_w(b)\propto \exp\!\big(w\log p_c(b)+(1-w)\log p_0(b)\big)
+=p_c(b)^w p_0(b)^{1-w}.
+\]
+At $w=1$ we recover the ordinary conditional distribution. Larger $w$ favors values whose probability rises when the instruction is supplied.
+
+\begin{center}
+\includegraphics[width=\linewidth,page=3]{../figures/worked-examples.pdf}
+\end{center}
+
+In the naming task, guidance is gated at $\frac12\sum_b |p_c(b)-p_0(b)|\geq 0.1$. Retain candidates with at least 1\% under $p_c$ (or a conditional maximum if necessary). At $w=5$, temperature 1, the three-seed mean rose from 23\% to 76\% exact instruction following and 27\% to 81\% word preservation compared with unrestricted guidance. These thresholds are experimental sampling choices.
+
+\subsection{Can the intervention itself be learned?}
+
+For a hidden byte, a guided teacher provides a distribution $q(b)$ to a student $p_\phi(b\mid z_M)$. The soft-target loss at that byte is
+\[
+-\sum_{b=0}^{255}q(b)\log p_\phi(b\mid z_M).
+\]
+The alternative uses the teacher's sampled completions as ordinary masked training targets. Both methods reached about 89\% instruction following after four adaptation rounds, up from 23\% at temperature 0.25. With blank instructions, the original default behavior fell from 97\% to 3--12\% across the teacher-based methods. The adaptation data excluded blank instructions.
+
+Blanking the instruction in 15\% of adaptation rows preserved the default at 97--98\%, with 88--89\% exact instruction following. Training only on successful student drafts also reached 89\% instruction following, but retained the default in just 1\% of replies. These three-seed results establish a small retention test, with code and data in the separate byte lab.
+
+\clearpage
 \section{Read the code, run the experiment}
 
 The reference library's \texttt{byte\_diffusion.py} contains the denoiser, corruption function, objective, and sampler. The accompanying driver reads a raw byte file, trains a model, and samples from its saved weights. The dyadic mode is the default.
@@ -321,7 +385,7 @@ Dyadic + recurrence & 97,376 & 8.016 & 4.008\\
 \end{tabular}
 \end{center}
 
-This is a sanity check of the learning loop on a repetitive toy corpus. A serious comparison requires larger datasets, matched parameter and compute budgets, and several seeds. Experiments worth doing include changing the patch size, comparing sequential and parallel decoding on structured tasks, and evaluating persistent low-rank adaptation on newly observed bytes.
+This is a sanity check of the learning loop on a repetitive toy corpus. Larger datasets, matched parameter and compute budgets, and several seeds are needed for a scaling comparison. The reference is small enough to modify the patch geometry, the corruption schedule, the sampler and the adaptation objective independently.
 
 \subsection{Further reading}
 
@@ -336,5 +400,22 @@ This is a sanity check of the learning loop on a repetitive toy corpus. A seriou
 \item Lee et al., \href{https://arxiv.org/abs/2605.12928}{The Efficiency Gap in Byte Modeling}, 2026.
 \end{enumerate}
 }
+
+\clearpage
+\thispagestyle{empty}
+{\sffamily\color{teal}\small\bfseries EPILOGUE}
+
+\vspace{0.1in}
+{\sffamily\bfseries\fontsize{28}{33}\selectfont What should persist?\par}
+
+\vspace{0.18in}
+\includegraphics[width=\linewidth]{../figures/selective-guidance.png}
+
+\vspace{0.1in}
+Learning to complete an unfinished pattern and learning to revise one's behavior share an interesting question. Which parts of the existing pattern should change in light of new information?
+
+The experiments suggest a way to ask this precisely. Compare a model's predictions with and without an instruction. Study which missing positions change, how an intervention affects generation, and whether training on that intervention preserves behavior in other contexts. Each of those questions is accessible with a small model and a controlled dataset.
+
+For a collection of learning agents, another question follows. Can individual discoveries be shared while preserving the abilities and variety that made the collection capable in the first place? The same framework lets us begin with a single conditional experiment, a measurable update and a retention test.
 
 \end{document}

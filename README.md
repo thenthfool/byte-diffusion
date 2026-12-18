@@ -2,15 +2,25 @@
 
 A reference implementation of masked diffusion over raw bytes.
 
-The model is a function from a partially observed byte string to a probability distribution at each position. Train it by hiding bytes and predicting them. Generate by revealing unknown bytes in an order of your choosing. The only vocabulary is the 256 byte values and an absorbing mask symbol.
+The model reads a partially observed byte string and predicts a probability distribution at each position. Train it by hiding bytes and predicting them. Generate by revealing unknown bytes in an order of your choosing. The vocabulary consists of the 256 byte values and one extra input symbol, `MASK`.
 
-Everything essential is in [byte_diffusion.py](byte_diffusion.py). The diffusion algorithm accepts any denoiser with the same input and output shapes. The included model learns a hierarchy of byte patches and can use attention or recurrence at the latent level.
+![Four ASCII bytes, two masks, categorical predictions, the explicit cross-entropy calculation, and successive random-order reveals.](figures/training-and-sampling.png)
 
-[**Byte Diffusion from First Principles (PDF)**](docs/byte-diffusion-theory.pdf) derives the training objective, explains sampling with worked examples, and writes out the encoder, mixers, and decoder mathematically. [Editable LaTeX source](docs/byte-diffusion-theory.tex).
+Everything essential is in [byte_diffusion.py](byte_diffusion.py). The diffusion algorithm accepts any denoiser with the same input and output shapes. The included network uses a hierarchy of byte patches, with attention or recurrence at the coarse level.
 
-[**Implementation blueprint (PDF)**](figures/architecture-blueprint.pdf) has two sheets. Tensor flow and skip connections are on the first, exact mixer equations and training/sampling algorithms on the second. [Architecture PNG](figures/architecture-blueprint.png) · [Operators PNG](figures/architecture-operators.png) · [Editable TikZ source](figures/architecture-blueprint.tex).
+- [Byte Diffusion from First Principles (PDF)](docs/byte-diffusion-theory.pdf) is an 11-page illustrated guide to the objective, sampling algorithm, neural network, and experiments on conditioning and continual learning. [LaTeX source](docs/byte-diffusion-theory.tex).
+- [Implementation blueprint (PDF)](figures/architecture-blueprint.pdf) specifies tensor shapes, skip connections and mixer equations. [Illustrated pyramid](figures/byte-diffusion.png) · [Operator diagram](figures/architecture-operators.png) · [TikZ source](figures/architecture-blueprint.tex).
+- [Worked examples (PDF)](figures/worked-examples.pdf) traces individual bytes through the objective, structured corruption, patch alignment and guidance. [TikZ source](figures/worked-examples.tex).
 
-![Byte Diffusion combines a dyadic encoder and skip-connected decoder with masked training and random-order generation.](figures/byte-diffusion.png)
+The reference is organized around three independent choices:
+
+| Component | Reference choice | Reason |
+| --- | --- | --- |
+| Objective | Uniform nonempty mask count, mean masked-byte cross-entropy | An exact time-integrated objective for absorbing-mask diffusion. |
+| Denoiser | Byte embeddings, fixed dyadic patches, bidirectional latent mixing, additive skips | Deterministic groups with predictable tensor shapes and a shorter global sequence. |
+| Sampler | Uniform random reveal order, one byte per draw by default | Defines a normalized distribution and lets each prediction condition on earlier draws. |
+
+All learned representations come from the corrupted bytes. A denoiser replacement only needs to map an integer tensor of shape `[batch, bytes]` to logits of shape `[batch, bytes, 256]`. The objective and sampler retain their meaning for any such network.
 
 ## The library
 
@@ -90,20 +100,11 @@ The number of reveal rounds controls the trade-off between parallelism and repre
 
 ## 3. One network, many spatial scales
 
-Individual bytes are cheap to embed. Aggregate adjacent representations in pairs until they reach the desired coarse resolution, then mix the coarse latents. The decoder walks down the same binary tree with a skip connection from the corresponding encoder level.
+The encoder collects local information into a shorter sequence of patch vectors. The latent mixer exchanges information across patches. The decoder sends the contextual information back to the individual byte positions, adding the matching saved encoder features along the way.
 
-```text
-                         encoder                decoder
-                         ───────                ───────
- 1 byte per node      a ? c d ? f ? h  ────skip───  · · · · · · · ·
-                          │                              ▲
- 2 bytes per node      [u0][u1][u2][u3] ────skip─── [  ][  ][  ][  ]
-                          │                              ▲
- 4 bytes per node        [v0]  [v1]    ────skip───    [  ]  [  ]
-                          │                              ▲
- 8 bytes per node           [w0]     ──coarse context──  [h0]
-                                 mix with other patches
-```
+[![A U-shaped tensor flow shows the encoder merging pairs, the latent mixer exchanging information across patches, and the decoder adding aligned skips at each resolution.](figures/architecture-blueprint.png)](figures/architecture-blueprint.pdf)
+
+*The dashed lines carry saved local features from the corrupted input. Solid lines carry the transformed representations through the encoder, mixer and decoder. At each decoder level the two inputs are added elementwise.*
 
 For a patch size $P=2^L$, a representation at level $\ell$ summarizes an aligned contiguous group of $2^\ell$ bytes. An intermediate merge concatenates its two children and applies a learned linear map and GELU. The final merge projects to the global latent width. After mixing across patches, a learned expansion creates two child representations from each parent, adding the encoder features at that level. Each scale has its own parameters shared across all positions.
 
@@ -212,6 +213,74 @@ python run.py sample runs/rank-long.pt --device cpu --prefix 'the fox wea' \
 ```
 
 Longer generations with this miniature model can contain misspellings and invalid UTF-8. The short infill demonstrates learned conditional byte prediction.
+
+## Research directions
+
+The same denoiser can be used to study how representations, conditioning and persistent adaptation interact. The following findings come from Plover's separate exploratory byte lab, using the reference network with four-byte patches, a local width of 32 and three attention layers at width 128. They are small synthetic experiments with held-out combinations, and the experiment code and results are maintained separately from this reference library.
+
+### Conditioning across segments
+
+![A concrete 192-byte RGB image conditions a masked 28-byte caption. Below, the same four-byte span straddles a fixed patch boundary or is aligned by NUL padding.](figures/segment-corruption.png)
+
+For a record containing an image and a caption, draw the image's mask count independently of the caption's. This exposes the denoiser to very different amounts of available information on each side. One can also occasionally leave an entire segment visible and average the loss separately over the segments.
+
+For disjoint byte segments $S_j$, choose a mask set $M_j\subseteq S_j$ for each segment and form a single corrupted record $z$. A segment-balanced training objective is
+
+```math
+\mathcal L_{\mathrm{seg}}(x) = \mathbb E_{M_1,\ldots,M_J}\left[\sum_{j=1}^J \frac{\sum_{i\in M_j}-\log p_\theta(x_i\mid z)}{\max(1,|M_j|)}\right].
+```
+
+The choice of masking distributions and relative segment weights defines a new structured training objective. The exact unconditional ELBO derivation in Section 1 assumes a single uniform mask count over the whole record.
+
+On 8×8 RGB images of colored geometric shapes paired with byte-encoded captions, the resulting held-out performance was:
+
+| Training corruption and loss | Image → caption | Caption → image |
+| --- | ---: | ---: |
+| Whole record | 8% | 11% |
+| Separate segment losses | 14% | 13% |
+| Independent mask counts + segment losses | 48% | 74% |
+| Also leave one segment visible in some examples | 50% | 83% |
+
+These are three-seed means over 12 held-out color, shape and position combinations. Caption accuracy is exact byte match. Image accuracy is the nearest-template identification rate. The masks can also be restricted to a reply while keeping its conditioning prompt visible.
+
+### The geometry of copying
+
+In a second task, the model converts three user-supplied words into a requested naming style. Padding message segments to four-byte patch boundaries raised exact reply accuracy from 11% to 96% across three seeds at a fixed training budget. Both layouts achieved 99–100% accuracy on the broad naming style.
+
+Fixed local positions and dyadic grouping make the relative alignment of repeated information important. Testing shifted patch grids, overlapping patches and longer training would help determine how much of this dependence can be learned away. Giving instruction and user bytes distinct role embeddings also improved robustness against an imitation of the system marker in initial single-seed trials.
+
+### Selective guidance
+
+![Worked categorical guidance example. The prompt barely changes the predicted letter at the first hidden position but changes the separator distribution at the second. A probability floor excludes an implausible byte amplified by the raw ratio.](figures/guidance-example.png)
+
+For a partially observed state, evaluate the denoiser twice, once with the instruction present and once with the instruction blank. Call the corresponding byte distributions $p_c$ and $p_0$. A guided categorical distribution is
+
+```math
+q_w(b) \propto p_c(b)^w p_0(b)^{1-w}.
+```
+
+The log-probability difference identifies byte values whose probability changes in the presence of the instruction. Amplification can also exaggerate implausible alternatives. A simple experiment gates guidance by the total variation distance between the two distributions (at least 0.1), and restricts the proposed bytes to those with at least 1% conditional probability, retaining the best conditional byte if necessary. These thresholds and the guidance weight are experimental sampler choices. The worked example uses toy categorical distributions and temperature 1.
+
+In the naming task, strong unrestricted guidance at temperature 1 yielded 23% exact instruction following and 27% word preservation. Adding both constraints raised these to 76% and 81%, respectively (three seeds, guidance weight 5). Word preservation ignores the capitalization and separators used to render the supplied words.
+
+### Learning from guided predictions
+
+Guidance adds an extra denoiser evaluation to generation. A student can learn the resulting behavior from the teacher's sampled completions or from its categorical distributions over the masked bytes. In either case, the same masked-position loss is used.
+
+In the three-seed naming experiment, four rounds of adaptation raised exact instruction following from 23% to about 89% at temperature 0.25, for both hard and soft teacher targets. With a blank instruction the original default style was used only 3–12% of the time, down from 97%.
+
+Plover then repeated the experiment with the instruction blanked in 15% of training rows, so the student also learned from the original teacher's blank-context responses. The results show the importance of explicitly training for retention.
+
+| Adaptation | Exact instruction following | Original default on blank prompt |
+| --- | ---: | ---: |
+| Before adaptation | 23% | 97% |
+| Hard teacher targets | 89% | 3% |
+| Soft teacher targets | 89% | 11% |
+| Hard targets, 15% blank prompts | 89% | 98% |
+| Soft targets, 15% blank prompts | 88% | 97% |
+| Train on own successful drafts | 89% | 1% |
+
+Adaptation results are three-seed averages after four rounds. All the successful methods reach a similar spelling ceiling on this synthetic task. The blank-context examples preserve the tested default behavior. Whether they preserve other capabilities, and whether teacher distributions help when successful drafts are rare, remain open questions. The reference provides a small setting in which to explore those questions and persistent low-rank adaptation.
 
 ## Verify the implementation
 
