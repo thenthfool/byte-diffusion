@@ -333,7 +333,7 @@ In a naming task, padding segments to four-byte boundaries raised exact reply ac
 \clearpage
 \section{Guidance and persistent adaptation}
 
-Consider a denoiser trained on records where an instruction is frequently ignored in favor of a default behavior. Evaluate the model with the instruction present and with it replaced by a blank, giving conditional byte probabilities $p_c$ and $p_0$. We can amplify the effect of the instruction through a guided distribution
+Consider a denoiser trained on records where an instruction is frequently ignored in favor of a default behavior. Evaluate the model with the instruction present and with it replaced by a blank, giving conditional byte probabilities $p_c$ and $p_0$. Following the idea of \href{https://arxiv.org/abs/2207.12598}{classifier-free guidance}, amplify the instruction through a distribution
 \[
 q_w(b)\propto \exp\!\big(w\log p_c(b)+(1-w)\log p_0(b)\big)
 =p_c(b)^w p_0(b)^{1-w}.
@@ -387,17 +387,99 @@ Dyadic + recurrence & 97,376 & 8.016 & 4.008\\
 
 This is a sanity check of the learning loop on a repetitive toy corpus. Larger datasets, matched parameter and compute budgets, and several seeds are needed for a scaling comparison. The reference is small enough to modify the patch geometry, the corruption schedule, the sampler and the adaptation objective independently.
 
-\subsection{Further reading}
+\clearpage
+\section{An application to sequence and structure}
 
+A structured byte record need not contain natural language. Consider a sequence of DNA bases encoded with one ASCII byte per nucleotide, alongside a second segment containing discretized geometric information. A masked denoiser can be trained to condition in either direction.
+
+\begin{center}
+\includegraphics[width=\linewidth]{../figures/algorithm-teaser.pdf}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabular}{lll}
+\toprule
+Conditional task & Sequence bytes & Geometry bytes\\
+\midrule
+Folding & observed & masked\\
+Inverse folding & masked & observed\\
+Joint completion & partially masked & partially masked\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Discretized distances are invariant to global rotations and translations, though a full pairwise map grows quadratically and cannot distinguish mirror configurations. Compact quantized local geometry offers another representation. Continuous coordinate diffusion with geometric equivariance supplies a different inductive bias. The reference's byte-level network has no such built-in symmetry or molecular validity constraints.
+
+Related approaches include \href{https://arxiv.org/abs/2603.01780}{D3LM} for masked DNA sequence modeling, \href{https://arxiv.org/abs/2410.13782}{DPLM-2} for protein sequence and discretized structure, and \href{https://arxiv.org/abs/2401.06151}{MMDiff} and \href{https://openreview.net/pdf?id=cpc63YrVWN}{Li et al.} for joint sequence and geometric diffusion on nucleic acids. \href{https://arxiv.org/abs/2405.18768}{RNAFlow} uses flow matching for RNA sequence and structure. These studies motivate examining which geometric encodings and corruption regimes work with a plain byte denoiser. This application of the reference is untested. A folding benchmark would need held-out structural families, structural accuracy measures, geometry validity checks and comparisons against geometry-aware baselines.
+
+\clearpage
+\section*{Bibliography}
+\addcontentsline{toc}{section}{Bibliography}
+
+\subsection{Discrete diffusion and iterative prediction}
 {\small
 \begin{enumerate}
-\setlength{\itemsep}{2pt}
-\item Hoogeboom et al., \href{https://arxiv.org/abs/2110.02037}{Autoregressive Diffusion Models}, ICLR 2022.
-\item Sahoo et al., \href{https://arxiv.org/abs/2406.07524}{Simple and Effective Masked Diffusion Language Models}, NeurIPS 2024.
-\item Ou et al., \href{https://arxiv.org/abs/2406.03736}{Your Absorbing Discrete Diffusion Secretly Models the Conditional Distributions of Clean Data}, ICLR 2025.
-\item Pagnoni et al., \href{https://arxiv.org/abs/2412.09871}{Byte Latent Transformer}, ACL 2025.
-\item Kallini et al., \href{https://arxiv.org/abs/2605.08044}{Fast Byte Latent Transformer}, 2026.
-\item Lee et al., \href{https://arxiv.org/abs/2605.12928}{The Efficiency Gap in Byte Modeling}, 2026.
+\setlength{\itemsep}{1.5pt}
+\setlength{\parsep}{0pt}
+\item Uria, Murray and Larochelle (2014), \href{https://proceedings.mlr.press/v32/uria14.html}{A Deep and Tractable Density Estimator}. Order-agnostic autoregressive density estimation.
+\item Austin et al. (2021), \href{https://arxiv.org/abs/2107.03006}{Structured Denoising Diffusion Models in Discrete State-Spaces}. Discrete transition kernels, including absorbing states.
+\item Hoogeboom et al. (2021), \href{https://arxiv.org/abs/2110.02037}{Autoregressive Diffusion Models}. Random-order generation and parallel decoding.
+\item Chang et al. (2022), \href{https://arxiv.org/abs/2202.04200}{MaskGIT: Masked Generative Image Transformer}. Iterative masked prediction in a discrete image representation.
+\item Ho and Salimans (2022), \href{https://arxiv.org/abs/2207.12598}{Classifier-Free Diffusion Guidance}. Combining conditional and unconditional predictions during generation.
+\item Pandey and Mandt (2023), \href{https://arxiv.org/abs/2303.01748}{A Complete Recipe for Diffusion Generative Models}. Continuous diffusion processes in augmented spaces.
+\item Lou et al. (2023), \href{https://arxiv.org/abs/2310.16834}{Discrete Diffusion Modeling by Estimating the Ratios of the Data Distribution}. Score entropy and discrete probability ratios (SEDD).
+\item Ou et al. (2024), \href{https://arxiv.org/abs/2406.03736}{Your Absorbing Discrete Diffusion Secretly Models the Conditional Distributions of Clean Data}. Time-independent conditional prediction (RADD).
+\item Sahoo et al. (2024), \href{https://arxiv.org/abs/2406.07524}{Simple and Effective Masked Diffusion Language Models}. A simplified absorbing-mask language objective (MDLM).
+\item Nie et al. (2025), \href{https://arxiv.org/abs/2502.09992}{Large Language Diffusion Models}. Scaling masked diffusion language models (LLaDA).
+\item Arriola et al. (2025), \href{https://arxiv.org/abs/2503.09573}{Block Diffusion: Interpolating Between Autoregressive and Diffusion Language Models}. Autoregressive block scheduling and within-block diffusion.
+\item Drozdova et al. (2026), \href{https://arxiv.org/abs/2609.01449}{Diffusion as a Training Curriculum for Timestep-Free Iterative Reasoning}. Persistent denoiser state and shared iterative updates. The recurrent mixer in this reference is instead recomputed on every pass.
+\end{enumerate}
+}
+
+\subsection{Raw bytes and multiscale networks}
+{\small
+\begin{enumerate}
+\setlength{\itemsep}{1.5pt}
+\setlength{\parsep}{0pt}
+\item Xue et al. (2021), \href{https://arxiv.org/abs/2105.13626}{ByT5: Towards a Token-Free Future with Pre-trained Byte-to-Byte Models}. Byte-level pretraining and text generation.
+\item Yu et al. (2023), \href{https://arxiv.org/abs/2305.07185}{MEGABYTE: Predicting Million-byte Sequences with Multiscale Transformers}. Local byte processing and global patch representations.
+\item Horton et al. (2023), \href{https://arxiv.org/abs/2306.00238}{Bytes Are All You Need}. Learning across raw file formats.
+\item Gu and Dao (2023), \href{https://arxiv.org/abs/2312.00752}{Mamba: Linear-Time Sequence Modeling with Selective State Spaces}. A linear-time alternative to attention for global sequence mixing.
+\item Pagnoni et al. (2024), \href{https://arxiv.org/abs/2412.09871}{Byte Latent Transformer: Patches Scale Better Than Tokens}. Dynamic byte patches and local/global processing.
+\item Kallini et al. (2026), \href{https://arxiv.org/abs/2605.08044}{Fast Byte Latent Transformer}. BLT-D and faster byte generation through an auxiliary block-diffusion objective.
+\item Lee et al. (2026), \href{https://arxiv.org/abs/2605.12928}{The Efficiency Gap in Byte Modeling}. Compute-matched comparisons of byte and token language models with autoregressive and masked-diffusion objectives.
+\end{enumerate}
+}
+
+\clearpage
+\section*{Bibliography continued}
+
+\subsection{Molecular sequences and structure}
+{\small
+\begin{enumerate}
+\setlength{\itemsep}{1.5pt}
+\setlength{\parsep}{0pt}
+\item Morehead et al. (2023), \href{https://arxiv.org/abs/2401.06151}{Towards Joint Sequence-Structure Generation of Nucleic Acid and Protein Complexes with SE(3)-Discrete Diffusion}. Coupled molecular sequence and geometric diffusion (MMDiff).
+\item Wang et al. (2024), \href{https://arxiv.org/abs/2402.18567}{Diffusion Language Models Are Versatile Protein Learners}. Protein sequence diffusion and conditional generation (DPLM).
+\item Huang et al. (2024), \href{https://arxiv.org/abs/2404.11199}{RiboDiffusion: Tertiary Structure-based RNA Inverse Folding with Generative Diffusion Models}. Geometry-conditioned RNA inverse folding.
+\item Nori and Jin (2024), \href{https://arxiv.org/abs/2405.18768}{RNAFlow: RNA Structure \& Sequence Design via Inverse Folding-Based Flow Matching}. RNA sequence and structure generation with flow matching.
+\item Wang et al. (2024), \href{https://arxiv.org/abs/2410.13782}{DPLM-2: A Multimodal Diffusion Protein Language Model}. Joint discrete modeling of protein sequences and quantized geometry.
+\item Abramson et al. (2024), \href{https://www.nature.com/articles/s41586-024-07487-w}{Accurate Structure Prediction of Biomolecular Interactions with AlphaFold 3}. Atom-coordinate diffusion for biomolecular structure prediction.
+\item Yang et al. (2026), \href{https://arxiv.org/abs/2603.01780}{D3LM: A Discrete DNA Diffusion Language Model for Bidirectional DNA Understanding and Generation}. Masked DNA sequence diffusion.
+\item Li et al. (2026), \href{https://openreview.net/pdf?id=cpc63YrVWN}{A Joint Diffusion Model with Pre-Trained Priors for RNA Sequence-Structure Co-Design}. Joint discrete and equivariant geometric diffusion using pretrained structure priors.
+\end{enumerate}
+}
+
+\subsection{Adaptation and retention}
+{\small
+\begin{enumerate}
+\setlength{\itemsep}{1.5pt}
+\setlength{\parsep}{0pt}
+\item Kirkpatrick et al. (2016), \href{https://arxiv.org/abs/1612.00796}{Overcoming Catastrophic Forgetting in Neural Networks}. Regularizing parameter changes that interfere with prior tasks.
+\item Rolnick et al. (2018), \href{https://arxiv.org/abs/1811.11682}{Experience Replay for Continual Learning}. Mixing experience from previous tasks into ongoing training.
+\item Hu et al. (2021), \href{https://arxiv.org/abs/2106.09685}{LoRA: Low-Rank Adaptation of Large Language Models}. Parameter-efficient weight updates.
+\item Constructor, \href{https://constructoragi.com/cla-1}{CLA-1}. An architecture note on continual learning with recurrence.
 \end{enumerate}
 }
 

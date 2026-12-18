@@ -1,0 +1,93 @@
+\documentclass[tikz,border=0pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath,amssymb}
+\usetikzlibrary{arrows.meta,calc}
+\definecolor{night}{HTML}{111E36}
+\definecolor{panel}{HTML}{1B2C49}
+\definecolor{line}{HTML}{415676}
+\definecolor{cream}{HTML}{FFF0CC}
+\definecolor{muted}{HTML}{C1D0E0}
+\definecolor{teal}{HTML}{72D5C8}
+\definecolor{tealdark}{HTML}{246B70}
+\definecolor{violet}{HTML}{D6B4F0}
+\definecolor{violetdark}{HTML}{644A81}
+\definecolor{gold}{HTML}{F4CB72}
+\renewcommand{\familydefault}{\sfdefault}
+\tikzset{box/.style={draw=line,fill=panel,rounded corners=3pt},
+ byte/.style={draw=teal,fill=tealdark,text=cream,font=\small\ttfamily\bfseries,minimum width=.58cm,minimum height=.58cm,inner sep=0pt},
+ mask/.style={byte,draw=violet,fill=violetdark},
+ enc/.style={draw=teal,fill=tealdark,minimum height=.40cm,inner sep=0pt,rounded corners=1pt},
+ dec/.style={enc,draw=violet,fill=violetdark},
+ coarse/.style={enc,draw=gold,fill=gold!22!panel,minimum height=.54cm},
+ arrow/.style={-{Latex[length=2.2mm]},draw=gold,line width=.7pt},
+ skip/.style={-{Latex[length=2mm]},draw=teal,dashed,line width=.75pt},
+ note/.style={font=\small,text=muted},
+ section/.style={anchor=west,font=\bfseries,text=gold},
+ explain/.style={font=\small,align=center,text=muted}}
+\newcommand{\byteRow}[3]{\foreach \v/\kind [count=\i from 0] in {#3}{\node[\kind] at ({#1+.61*\i+.22*floor(\i/4)},#2){\v};}}
+\begin{document}
+\begin{tikzpicture}[x=1cm,y=1cm,text=cream]
+\path[use as bounding box] (0,0) rectangle (18,11.1);
+\fill[night] (0,0) rectangle (18,11.1);
+\node[anchor=west,font=\bfseries\huge] at (.45,10.58) {Byte diffusion};
+\node[anchor=east,font=\small,text=muted] at (17.5,10.57) {Illustrated example: two patches, four bytes each};
+\node[anchor=west,note] at (.45,10.01) {One denoiser learns to predict missing bytes from all the bytes still visible.};
+% Forward corruption
+\draw[box] (.35,8.12) rectangle (17.65,9.68);
+\node[section] at (.65,9.36) {1\quad CORRUPT};
+\byteRow{3.02}{8.94}{A/byte,C/byte,G/byte,T/byte,A/byte,C/byte,G/byte,T/byte}
+\node[note] at (5.26,8.41) {Clean sequence of ASCII bases};
+\draw[arrow] (8.0,8.94)--node[above,font=\small,text=gold]{mask a subset}(10.12,8.94);
+\byteRow{10.85}{8.94}{A/byte,?/mask,G/byte,T/byte,?/mask,C/byte,?/mask,T/byte}
+\node[note] at (13.10,8.41) {Corrupted input $z$: MASK = 256};
+\node[font=\scriptsize,text=muted] at (9.04,8.55) {uniform count and set};
+% Denoising architecture
+\draw[box] (.35,2.72) rectangle (17.65,7.91);
+\node[section] at (.65,7.59) {2\quad PREDICT};
+\node[note] at (9,7.59) {One hierarchical denoising pass};
+\node[anchor=west,font=\bfseries,text=teal] at (.75,7.15) {Encoder};
+\node[anchor=east,font=\bfseries,text=violet] at (17.25,7.15) {Decoder};
+\node[explain] at (3.35,6.82) {Byte + position embedding, local attention};
+\node[explain] at (14.65,6.82) {Local attention, 256 logits per byte};
+% 8 per-byte vectors, four pair representations, two patch vectors.
+\foreach \i in {0,...,7}{
+ \pgfmathsetmacro{\xl}{1.2+.58*\i+.15*floor(\i/4)}
+ \pgfmathsetmacro{\xr}{12.59+.58*\i+.15*floor(\i/4)}
+ \node[enc,minimum width=.49cm] (e\i) at (\xl,6.3) {};
+ \node[dec,minimum width=.49cm] (d\i) at (\xr,6.3) {};
+}
+\foreach \i in {0,...,3}{
+ \pgfmathtruncatemacro{\a}{2*\i}\pgfmathtruncatemacro{\b}{2*\i+1}
+ \node[enc,minimum width=.91cm] (p\i) at ($(e\a.center)!.5!(e\b.center)+(0,-1.08)$) {};
+ \node[dec,minimum width=.91cm] (q\i) at ($(d\a.center)!.5!(d\b.center)+(0,-1.08)$) {};
+ \draw[arrow] (e\a.south)--(p\i.north);\draw[arrow] (e\b.south)--(p\i.north);
+ \draw[arrow] (q\i.north)--(d\a.south);\draw[arrow] (q\i.north)--(d\b.south);
+}
+\foreach \i in {0,1}{
+ \pgfmathtruncatemacro{\a}{2*\i}\pgfmathtruncatemacro{\b}{2*\i+1}
+ \node[coarse,minimum width=1.82cm] (r\i) at ($(p\a.center)!.5!(p\b.center)+(0,-1.15)$) {$r_\i$};
+ \node[coarse,minimum width=1.82cm] (c\i) at ($(q\a.center)!.5!(q\b.center)+(0,-1.15)$) {$c_\i$};
+ \draw[arrow] (p\a.south)--(r\i.north);\draw[arrow] (p\b.south)--(r\i.north);
+ \draw[arrow] (c\i.north)--(q\a.south);\draw[arrow] (c\i.north)--(q\b.south);
+}
+\draw[skip] (e7.east)--node[above,font=\small,text=teal]{add matching 1-byte features}(d0.west);
+\draw[skip] (p3.east)--node[above,font=\small,text=teal]{add matching 2-byte features}(q0.west);
+\node[draw=gold,fill=gold!12!panel,rounded corners=3pt,text width=5.3cm,minimum height=.81cm,align=center,font=\small] (mixer) at (9,4.07) {\textbf{Mix all patch latents}\\Bidirectional attention or GRU};
+\draw[arrow] (r1.east)--(mixer.west);\draw[arrow] (mixer.east)--(c0.west);
+\draw[arrow] (r0.south)--++(0,-.19)-| ([xshift=-1.1cm]mixer.south);
+\draw[arrow] ([xshift=1.1cm]mixer.south)|- ($(c1.south)+(0,-.19)$)--(c1.south);
+\node[note] at (3.35,3.38) {2 patch vectors};\node[note] at (14.65,3.38) {2 contextual vectors};
+\node[explain] at (9,3.1) {Compress locally, exchange context globally, expand and add matching skips.};
+% Learning / generation
+\draw[box] (.35,.35) rectangle (8.85,2.5);
+\draw[box] (9.07,.35) rectangle (17.65,2.5);
+\node[section] at (.65,2.14) {3A\quad TRAIN};
+\node[section] at (9.37,2.14) {3B\quad GENERATE};
+\node[anchor=west,font=\small] at (.69,1.65) {Score predictions only at masked positions:};
+\node[font=\small] at (4.53,1.16) {$-\frac{1}{3}\big(\log p_2(C)+\log p_5(A)+\log p_7(G)\big)$};
+\node[anchor=west,note] at (.69,.66) {Backpropagate through the entire denoiser.};
+\node[anchor=west,font=\small] at (9.40,1.65) {Reveal a random hidden byte, then predict again.};
+\node[anchor=west,font=\ttfamily\small] at (9.40,1.15) {A?GT?C?T $\to$ A?GTAC?T $\to\cdots\to$ ACGTACGT};
+\node[anchor=west,note] at (9.40,.66) {Supplied bytes stay fixed; completion is illustrative.};
+\end{tikzpicture}
+\end{document}

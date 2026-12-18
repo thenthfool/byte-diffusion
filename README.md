@@ -4,13 +4,14 @@ A reference implementation of masked diffusion over raw bytes.
 
 The model reads a partially observed byte string and predicts a probability distribution at each position. Train it by hiding bytes and predicting them. Generate by revealing unknown bytes in an order of your choosing. The vocabulary consists of the 256 byte values and one extra input symbol, `MASK`.
 
-![Four ASCII bytes, two masks, categorical predictions, the explicit cross-entropy calculation, and successive random-order reveals.](figures/training-and-sampling.png)
+[![An eight-byte nucleotide string illustrates corruption, dyadic encoding, a bidirectional latent mixer, skip-connected decoding, masked training and iterative generation.](figures/algorithm-teaser.png)](figures/algorithm-teaser.pdf)
 
 Everything essential is in [byte_diffusion.py](byte_diffusion.py). The diffusion algorithm accepts any denoiser with the same input and output shapes. The included network uses a hierarchy of byte patches, with attention or recurrence at the coarse level.
 
-- [Byte Diffusion from First Principles (PDF)](docs/byte-diffusion-theory.pdf) is an 11-page illustrated guide to the objective, sampling algorithm, neural network, and experiments on conditioning and continual learning. [LaTeX source](docs/byte-diffusion-theory.tex).
+- [Byte Diffusion from First Principles (PDF)](docs/byte-diffusion-theory.pdf) is an illustrated guide to the objective, sampler, neural network, conditioning experiments, and prospective sequence–structure applications. [LaTeX source](docs/byte-diffusion-theory.tex).
 - [Implementation blueprint (PDF)](figures/architecture-blueprint.pdf) specifies tensor shapes, skip connections and mixer equations. [Illustrated pyramid](figures/byte-diffusion.png) · [Operator diagram](figures/architecture-operators.png) · [TikZ source](figures/architecture-blueprint.tex).
 - [Worked examples (PDF)](figures/worked-examples.pdf) traces individual bytes through the objective, structured corruption, patch alignment and guidance. [TikZ source](figures/worked-examples.tex).
+- [Algorithm overview (editable TikZ source)](figures/algorithm-teaser.tex).
 
 The reference is organized around three independent choices:
 
@@ -49,6 +50,8 @@ print(bytes(completed[0].tolist()))
 The training example performs a single optimizer step. A trained checkpoint is needed for meaningful generation. See the end-to-end example below.
 
 ## 1. Hide a uniformly chosen number of bytes
+
+![A four-byte worked example of masked prediction, cross-entropy and random-order generation.](figures/training-and-sampling.png)
 
 Let $x \in \{0,\ldots,255\}^T$ be a clean sequence of $T$ bytes. Let $M$ be a set of missing positions and $z_M$ the sequence obtained by replacing those positions with the extra symbol `MASK = 256`.
 
@@ -253,7 +256,7 @@ Fixed local positions and dyadic grouping make the relative alignment of repeate
 
 ![Worked categorical guidance example. The prompt barely changes the predicted letter at the first hidden position but changes the separator distribution at the second. A probability floor excludes an implausible byte amplified by the raw ratio.](figures/guidance-example.png)
 
-For a partially observed state, evaluate the denoiser twice, once with the instruction present and once with the instruction blank. Call the corresponding byte distributions $p_c$ and $p_0$. A guided categorical distribution is
+For a partially observed state, evaluate the denoiser twice, once with the instruction present and once with the instruction blank. Call the corresponding byte distributions $p_c$ and $p_0$. In the spirit of [classifier-free guidance](https://arxiv.org/abs/2207.12598), a guided categorical distribution is
 
 ```math
 q_w(b) \propto p_c(b)^w p_0(b)^{1-w}.
@@ -282,6 +285,23 @@ Plover then repeated the experiment with the instruction blanked in 15% of train
 
 Adaptation results are three-seed averages after four rounds. All the successful methods reach a similar spelling ceiling on this synthetic task. The blank-context examples preserve the tested default behavior. Whether they preserve other capabilities, and whether teacher distributions help when successful drafts are rare, remain open questions. The reference provides a small setting in which to explore those questions and persistent low-rank adaptation.
 
+### Sequence and three-dimensional structure
+
+DNA or RNA can be stored as a byte sequence with one ASCII byte per nucleotide. A paired structure could be encoded as a second byte segment containing discretized geometric information. A joint record would then support three types of conditional generation with the same denoiser:
+
+```text
+                  sequence bytes      geometry bytes
+Folding           observed            masked
+Inverse folding   masked              observed
+Joint completion  partially masked    partially masked
+```
+
+Separate mask counts allow training to cover these regimes. A sensible initial geometric representation is a quantized distance map, which removes global translations and rotations but does not determine handedness and grows quadratically with sequence length. A more compact alternative is a sequence of quantized local geometry descriptors. Encoding floating-point coordinate bytes directly is also possible, although numerical proximity need not correspond to byte similarity. The reference has no built-in geometric equivariance or constraints on molecular validity.
+
+Related work already establishes several parts of this idea. [D3LM](https://arxiv.org/abs/2603.01780) trains masked diffusion language models on DNA sequences. [DPLM-2](https://arxiv.org/abs/2410.13782) jointly learns protein sequence and discretized 3D structure in one diffusion language model. [MMDiff](https://arxiv.org/abs/2401.06151) and [Li et al.](https://openreview.net/pdf?id=cpc63YrVWN) model nucleic-acid sequence and geometry with coupled discrete and geometric diffusion. [RNAFlow](https://arxiv.org/abs/2405.18768) couples RNA sequence generation with geometry through flow matching. This byte-level reference offers a particularly small baseline for investigating the role of geometric representations, masking patterns, and patch sizes.
+
+An evaluation would compare structure completion quality on held-out structural families with sequence-only and geometry-aware models, using aligned coordinate error, local distance agreement, and geometric validity alongside masked-byte error. Cross-modal completion has been tested here on synthetic images and captions. Molecular structure prediction remains an untested application of this implementation.
+
 ## Verify the implementation
 
 ```sh
@@ -290,4 +310,47 @@ python -m unittest discover -s tests -v
 
 The tests cover corruption, the loss identity, visible-byte preservation, exact sequential sampling, parallel reveal times, and gradients through both hierarchical mixers.
 
-For the literature beyond the mathematical foundations and byte architectures already linked, see [Block Diffusion](https://arxiv.org/abs/2503.09573) for variable lengths and blockwise generation, and [CLA-1](https://constructoragi.com/cla-1) for continual learning with recurrent representations. This implementation provides a small fixed-context denoiser and a generative objective that can also be used to study persistent parameter updates from experience.
+## Bibliography
+
+### Discrete diffusion and iterative prediction
+
+- Uria, Murray and Larochelle (2014), [A Deep and Tractable Density Estimator](https://proceedings.mlr.press/v32/uria14.html). Order-agnostic autoregressive density estimation.
+- Austin et al. (2021), [Structured Denoising Diffusion Models in Discrete State-Spaces](https://arxiv.org/abs/2107.03006). Discrete transition kernels, including absorbing states.
+- Hoogeboom et al. (2021), [Autoregressive Diffusion Models](https://arxiv.org/abs/2110.02037). Random-order generation and parallel decoding.
+- Chang et al. (2022), [MaskGIT: Masked Generative Image Transformer](https://arxiv.org/abs/2202.04200). Iterative masked prediction in a discrete image representation.
+- Ho and Salimans (2022), [Classifier-Free Diffusion Guidance](https://arxiv.org/abs/2207.12598). Combining conditional and unconditional predictions during generation.
+- Pandey and Mandt (2023), [A Complete Recipe for Diffusion Generative Models](https://arxiv.org/abs/2303.01748). Continuous diffusion processes in augmented spaces.
+- Lou et al. (2023), [Discrete Diffusion Modeling by Estimating the Ratios of the Data Distribution](https://arxiv.org/abs/2310.16834). Score entropy and discrete probability ratios (SEDD).
+- Ou et al. (2024), [Your Absorbing Discrete Diffusion Secretly Models the Conditional Distributions of Clean Data](https://arxiv.org/abs/2406.03736). Time-independent conditional prediction (RADD).
+- Sahoo et al. (2024), [Simple and Effective Masked Diffusion Language Models](https://arxiv.org/abs/2406.07524). A simplified absorbing-mask language objective (MDLM).
+- Nie et al. (2025), [Large Language Diffusion Models](https://arxiv.org/abs/2502.09992). Scaling masked diffusion language models (LLaDA).
+- Arriola et al. (2025), [Block Diffusion: Interpolating Between Autoregressive and Diffusion Language Models](https://arxiv.org/abs/2503.09573). Autoregressive block scheduling and within-block diffusion.
+- Drozdova et al. (2026), [Diffusion as a Training Curriculum for Timestep-Free Iterative Reasoning](https://arxiv.org/abs/2609.01449). Persistent denoiser state and shared iterative updates. The recurrent mixer in this reference is instead recomputed on every pass.
+
+### Raw bytes and multiscale networks
+
+- Xue et al. (2021), [ByT5: Towards a Token-Free Future with Pre-trained Byte-to-Byte Models](https://arxiv.org/abs/2105.13626). Byte-level pretraining and text generation.
+- Yu et al. (2023), [MEGABYTE: Predicting Million-byte Sequences with Multiscale Transformers](https://arxiv.org/abs/2305.07185). Local byte processing and global patch representations.
+- Horton et al. (2023), [Bytes Are All You Need](https://arxiv.org/abs/2306.00238). Learning across raw file formats.
+- Gu and Dao (2023), [Mamba: Linear-Time Sequence Modeling with Selective State Spaces](https://arxiv.org/abs/2312.00752). A linear-time alternative to attention for global sequence mixing.
+- Pagnoni et al. (2024), [Byte Latent Transformer: Patches Scale Better Than Tokens](https://arxiv.org/abs/2412.09871). Dynamic byte patches and local/global processing.
+- Kallini et al. (2026), [Fast Byte Latent Transformer](https://arxiv.org/abs/2605.08044). BLT-D and faster byte generation through an auxiliary block-diffusion objective.
+- Lee et al. (2026), [The Efficiency Gap in Byte Modeling](https://arxiv.org/abs/2605.12928). Compute-matched comparisons of byte and token language models with autoregressive and masked-diffusion objectives.
+
+### Molecular sequences and structure
+
+- Morehead et al. (2023), [Towards Joint Sequence-Structure Generation of Nucleic Acid and Protein Complexes with SE(3)-Discrete Diffusion](https://arxiv.org/abs/2401.06151). Coupled molecular sequence and geometric diffusion (MMDiff).
+- Wang et al. (2024), [Diffusion Language Models Are Versatile Protein Learners](https://arxiv.org/abs/2402.18567). Protein sequence diffusion and conditional generation (DPLM).
+- Huang et al. (2024), [RiboDiffusion: Tertiary Structure-based RNA Inverse Folding with Generative Diffusion Models](https://arxiv.org/abs/2404.11199). Geometry-conditioned RNA inverse folding.
+- Nori and Jin (2024), [RNAFlow: RNA Structure & Sequence Design via Inverse Folding-Based Flow Matching](https://arxiv.org/abs/2405.18768). RNA sequence and structure generation with flow matching.
+- Wang et al. (2024), [DPLM-2: A Multimodal Diffusion Protein Language Model](https://arxiv.org/abs/2410.13782). Joint discrete modeling of protein sequences and quantized geometry.
+- Abramson et al. (2024), [Accurate Structure Prediction of Biomolecular Interactions with AlphaFold 3](https://www.nature.com/articles/s41586-024-07487-w). Atom-coordinate diffusion for biomolecular structure prediction.
+- Yang et al. (2026), [D3LM: A Discrete DNA Diffusion Language Model for Bidirectional DNA Understanding and Generation](https://arxiv.org/abs/2603.01780). Masked DNA sequence diffusion.
+- Li et al. (2026), [A Joint Diffusion Model with Pre-Trained Priors for RNA Sequence-Structure Co-Design](https://openreview.net/pdf?id=cpc63YrVWN). Joint discrete and equivariant geometric diffusion using pretrained structure priors.
+
+### Adaptation and retention
+
+- Kirkpatrick et al. (2016), [Overcoming Catastrophic Forgetting in Neural Networks](https://arxiv.org/abs/1612.00796). Regularizing parameter changes that interfere with prior tasks.
+- Rolnick et al. (2018), [Experience Replay for Continual Learning](https://arxiv.org/abs/1811.11682). Mixing experience from previous tasks into ongoing training.
+- Hu et al. (2021), [LoRA: Low-Rank Adaptation of Large Language Models](https://arxiv.org/abs/2106.09685). Parameter-efficient weight updates.
+- Constructor, [CLA-1](https://constructoragi.com/cla-1). An architecture note on continual learning with recurrence.
