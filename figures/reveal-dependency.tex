@@ -1,0 +1,49 @@
+\documentclass[tikz,border=0pt]{standalone}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,amsmath}
+\usetikzlibrary{arrows.meta}
+\definecolor{ink}{HTML}{162B42}
+\definecolor{muted}{HTML}{526879}
+\definecolor{teal}{HTML}{1B777A}
+\definecolor{tealfill}{HTML}{E8F5F3}
+\definecolor{violet}{HTML}{7455A0}
+\definecolor{violetfill}{HTML}{F2ECF8}
+\definecolor{invalid}{HTML}{B54548}
+\definecolor{invalidfill}{HTML}{FBEDEE}
+\definecolor{canvas}{HTML}{F7FAFB}
+\definecolor{border}{HTML}{CDDAE1}
+\renewcommand{\familydefault}{\sfdefault}
+\tikzset{panel/.style={draw=border,fill=white,rounded corners=3pt},
+ state/.style={draw=teal,fill=tealfill,rounded corners=2pt,minimum width=1.1cm,minimum height=.54cm,font=\ttfamily\bfseries,inner sep=1pt},
+ pending/.style={state,draw=violet,fill=violetfill},
+ bad/.style={state,draw=invalid,fill=invalidfill,text=invalid},
+ edge/.style={-{Latex[length=2mm]},draw=muted,line width=.7pt},
+ title/.style={font=\bfseries\large,anchor=west,text=ink},
+ labeltext/.style={font=\small,text=muted},
+ prob/.style={font=\small,text=muted,fill=white,inner sep=1pt}}
+\begin{document}
+\begin{tikzpicture}[x=1cm,y=1cm,text=ink]
+\path[use as bounding box] (0,0) rectangle (18,4.35);
+\fill[canvas] (0,0) rectangle (18,4.35);
+\draw[panel] (.28,.27) rectangle (8.86,4.05);
+\draw[panel] (9.14,.27) rectangle (17.72,4.05);
+\node[title] at (.58,3.78) {Reveal, then condition};
+\node[title] at (9.44,3.78) {Reveal both independently};
+\node[pending] (root) at (4.57,3.06) {??};
+\node[pending] (a) at (2.52,2.03) {A?};
+\node[pending] (b) at (6.62,2.03) {B?};
+\node[state] (aa) at (2.52,1.05) {AA};
+\node[state] (bb) at (6.62,1.05) {BB};
+\draw[edge] (root.south west)--node[prob,above] {$1/2$}(a.north);
+\draw[edge] (root.south east)--node[prob,above] {$1/2$}(b.north);
+\draw[edge] (a.south)--node[prob,right] {$1$}(aa.north);
+\draw[edge] (b.south)--node[prob,right] {$1$}(bb.north);
+\node[font=\small,text=teal] at (4.57,.53) {100\% probability of a valid pair};
+\node[pending] (root2) at (13.43,3.06) {??};
+\foreach \sta/\sty/\x [count=\i from 0] in {AA/state/10.28,AB/bad/12.38,BA/bad/14.48,BB/state/16.58}{
+ \node[\sty] (u\i) at (\x,1.05) {\sta};
+ \draw[edge] (root2.south)--node[prob,above] {$1/4$}(u\i.north);
+}
+\node[font=\small,text=invalid] at (13.43,.53) {50\% probability of an invalid pair};
+\end{tikzpicture}
+\end{document}
