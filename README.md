@@ -93,6 +93,8 @@ for rounds in (None, 1):  # one byte per pass, then both bytes in one pass
 
 This is a small stochastic example. Sequential draws can use previously revealed values; simultaneous draws approximate the joint conditional distribution by multiplying the marginal predictions. More rounds allow more dependencies to be resolved.
 
+This trade-off motivates hybrid decoders. [LLaDA](https://arxiv.org/abs/2502.09992) trains a large masked language model from scratch. [TiDAR](https://arxiv.org/abs/2511.08923) and [ZAYA1.5-8B-Diffusion](https://www.zyphra.com/our-work/zaya1.5-8b-diffusion) use masked diffusion to produce parallel drafts and a causal generation path to verify them. In ZAYA, both paths share one model, and an additional small head models adjacent-token dependencies. They offer a direction for efficient, verified generation alongside the random-order inpainting studied here.
+
 ## 3. Make the denoiser multiscale
 
 So far the objective and sampling algorithm have required only a categorical predictor. The simplest implementation could be a bidirectional transformer over every byte. Byte sequences get long, so the included predictor does most of its global computation on a shorter sequence of patch vectors.

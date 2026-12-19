@@ -14,8 +14,10 @@
 - Lou et al. (2023), [Discrete Diffusion Modeling by Estimating the Ratios of the Data Distribution](https://arxiv.org/abs/2310.16834). Score entropy and discrete probability ratios (SEDD).
 - Ou et al. (2024), [Your Absorbing Discrete Diffusion Secretly Models the Conditional Distributions of Clean Data](https://arxiv.org/abs/2406.03736). Time-independent conditional prediction (RADD).
 - Sahoo et al. (2024), [Simple and Effective Masked Diffusion Language Models](https://arxiv.org/abs/2406.07524). A simplified absorbing-mask language objective (MDLM).
-- Nie et al. (2025), [Large Language Diffusion Models](https://arxiv.org/abs/2502.09992). Scaling masked diffusion language models (LLaDA).
+- Nie et al. (2025), [Large Language Diffusion Models](https://arxiv.org/abs/2502.09992). Scaling masked diffusion language models (LLaDA). Equation 6 gives the uniform-mask-count likelihood estimator, corresponding to this reference's loss after normalization by sequence length.
 - Arriola et al. (2025), [Block Diffusion: Interpolating Between Autoregressive and Diffusion Language Models](https://arxiv.org/abs/2503.09573). Autoregressive block scheduling and within-block diffusion.
+- Liu et al. (2025), [TiDAR: Think in Diffusion, Talk in Autoregression](https://arxiv.org/abs/2511.08923). Parallel masked drafting and causal verification in a shared model.
+- Washbourne et al. (2026), [ZAYA1.5-8B-Diffusion: Fast Agentic Diffusion](https://www.zyphra.com/our-work/zaya1.5-8b-diffusion). A self-speculative decoder with a shared masked draft canvas, autoregressive verification and a small Markov head for local dependencies.
 - Drozdova et al. (2026), [Diffusion as a Training Curriculum for Timestep-Free Iterative Reasoning](https://arxiv.org/abs/2609.01449). Persistent denoiser state and shared iterative updates. The recurrent mixer in this reference is instead recomputed on every pass.
 
 ### Raw bytes and multiscale networks

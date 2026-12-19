@@ -216,7 +216,7 @@ M\sim\mathrm{Uniform}\{S\subseteq [T]:\,|S|=k\}}}
 
 This equality holds for any time-independent categorical predictor. The empty mask set makes zero contribution to Equation~\ref{eq:continuous}; Equation~\ref{eq:discrete} samples only nonempty sets. No reciprocal noise-time factor is needed in the implementation.
 
-For a batch, compute the mean loss per hidden byte in each example and then average these per-example losses. This is exactly \texttt{diffusion\_loss()} in the reference library. The derivation is related to absorbing discrete diffusion and the any-order formulation of \href{https://arxiv.org/abs/2406.03736}{RADD}.
+For a batch, compute the mean loss per hidden byte in each example and then average these per-example losses. This is exactly \texttt{diffusion\_loss()}. Related formulations include \href{https://arxiv.org/abs/2406.03736}{RADD} and Equation 6 in \href{https://arxiv.org/abs/2502.09992}{LLaDA}, which uses uniform mask counts for likelihood estimation before length normalization.
 
 \clearpage
 \section{From eight bytes to two patches}
@@ -381,6 +381,10 @@ These numbers measure the masked loss on a repetitive toy corpus. They are check
 
 Try \texttt{--patch-size 1} to eliminate compression, \texttt{--patch-size 8} for three merge scales, or \texttt{--mixer recurrent} to replace the latent attention network. \texttt{--aggregation flat} packs each patch directly. The objective and sampler are unchanged across these choices. The experiments on the following pages investigate what happens when we change the masking policy or adapt the model's behavior.
 
+\subsection{From masked prediction to fast decoding}
+
+\href{https://arxiv.org/abs/2502.09992}{LLaDA} trains a large bidirectional mask predictor from scratch. \href{https://arxiv.org/abs/2511.08923}{TiDAR} and \href{https://www.zyphra.com/our-work/zaya1.5-8b-diffusion}{ZAYA1.5-8B-Diffusion} use the same model to make parallel drafts and carry out causal verification. ZAYA adds a small Markov head that conditions a drafted token on its predecessor. Its output follows the autoregressive verifier's distribution. These hybrids illustrate one path to managing the dependence problem from Section 3 in fast decoding.
+
 \clearpage
 \section{Experiments with structured byte streams}
 
@@ -488,7 +492,7 @@ Related approaches include \href{https://arxiv.org/abs/2603.01780}{D3LM} for mas
 \item Lou et al. (2023), \href{https://arxiv.org/abs/2310.16834}{Discrete Diffusion Modeling by Estimating the Ratios of the Data Distribution}. Score entropy and discrete probability ratios (SEDD).
 \item Ou et al. (2024), \href{https://arxiv.org/abs/2406.03736}{Your Absorbing Discrete Diffusion Secretly Models the Conditional Distributions of Clean Data}. Time-independent conditional prediction (RADD).
 \item Sahoo et al. (2024), \href{https://arxiv.org/abs/2406.07524}{Simple and Effective Masked Diffusion Language Models}. A simplified absorbing-mask language objective (MDLM).
-\item Nie et al. (2025), \href{https://arxiv.org/abs/2502.09992}{Large Language Diffusion Models}. Scaling masked diffusion language models (LLaDA).
+\item Nie et al. (2025), \href{https://arxiv.org/abs/2502.09992}{Large Language Diffusion Models}. Scaling masked diffusion (LLaDA). Equation 6 uses a uniform mask count.
 \item Arriola et al. (2025), \href{https://arxiv.org/abs/2503.09573}{Block Diffusion: Interpolating Between Autoregressive and Diffusion Language Models}. Autoregressive block scheduling and within-block diffusion.
 \item Drozdova et al. (2026), \href{https://arxiv.org/abs/2609.01449}{Diffusion as a Training Curriculum for Timestep-Free Iterative Reasoning}. Persistent denoiser state and shared iterative updates. The recurrent mixer in this reference is instead recomputed on every pass.
 \end{enumerate}
@@ -511,6 +515,15 @@ Related approaches include \href{https://arxiv.org/abs/2603.01780}{D3LM} for mas
 
 \clearpage
 \section*{Bibliography continued}
+
+\subsection{Hybrid diffusion and autoregressive decoding}
+{\small
+\begin{enumerate}
+\setlength{\itemsep}{1.5pt}
+\item Liu et al. (2025), \href{https://arxiv.org/abs/2511.08923}{TiDAR: Think in Diffusion, Talk in Autoregression}. Parallel masked drafts with causal verification.
+\item Washbourne et al. (2026), \href{https://www.zyphra.com/our-work/zaya1.5-8b-diffusion}{ZAYA1.5-8B-Diffusion: Fast Agentic Diffusion}. A shared draft canvas and a small Markov head for local dependencies.
+\end{enumerate}
+}
 
 \subsection{Molecular sequences and structure}
 {\small
