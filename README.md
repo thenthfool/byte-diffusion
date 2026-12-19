@@ -93,7 +93,7 @@ for rounds in (None, 1):  # one byte per pass, then both bytes in one pass
 
 This is a small stochastic example. Sequential draws can use previously revealed values; simultaneous draws approximate the joint conditional distribution by multiplying the marginal predictions. More rounds allow more dependencies to be resolved.
 
-This trade-off motivates hybrid decoders. [LLaDA](https://arxiv.org/abs/2502.09992) trains a large masked language model from scratch. [TiDAR](https://arxiv.org/abs/2511.08923) and [ZAYA1.5-8B-Diffusion](https://www.zyphra.com/our-work/zaya1.5-8b-diffusion) use masked diffusion to produce parallel drafts and a causal generation path to verify them. In ZAYA, both paths share one model, and an additional small head models adjacent-token dependencies. They offer a direction for efficient, verified generation alongside the random-order inpainting studied here.
+This trade-off motivates alternative decoders. [LLaDA](https://arxiv.org/abs/2502.09992) trains a large masked language model from scratch. [TiDAR](https://arxiv.org/abs/2511.08923) and [ZAYA1.5-8B-Diffusion](https://www.zyphra.com/our-work/zaya1.5-8b-diffusion) use masked diffusion for parallel drafting and a causal generation path for verification. [DiffusionGemma](https://arxiv.org/abs/2608.00146) fine-tunes an autoregressive model to refine blocks of discrete tokens through uniform diffusion, with continuous self-conditioning and entropy-based scheduling.
 
 ## 3. Make the denoiser multiscale
 
@@ -160,6 +160,7 @@ The uniform byte interface makes arbitrary mixtures of observed and missing info
 - Conditioning an image on a caption, or the reverse, works better when each segment gets its own mask count.
 - Fixed patch boundaries can make copying across offsets difficult.
 - Guided conditional predictions can be distilled into the weights. Retention examples are needed to protect previously learned behaviors during adaptation.
+- A continuous distribution over the 256 byte values could carry uncertainty between denoising passes. [Simplex Diffusion Models](https://arxiv.org/abs/2609.35553) provide a principled way to train and sample such states. [DiffusionGemma](https://arxiv.org/abs/2608.00146) suggests an intermediate experiment using expected byte embeddings as self-conditioning while preserving discrete noisy states.
 - A prospective application is pairing nucleotide sequences with quantized geometry. The same model could inpaint either segment. Structure prediction quality remains to be established.
 
 Detailed results and caveats are in [small experiments](docs/experiments.md) and the [Diffuse Dream byte lab](https://thenthfool.github.io/diffuse-dream/bytes.html).

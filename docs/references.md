@@ -19,6 +19,7 @@
 - Nie et al. (2025), [Large Language Diffusion Models](https://arxiv.org/abs/2502.09992). Scaling masked diffusion language models (LLaDA). Equation 6 gives the uniform-mask-count likelihood estimator, corresponding to this reference's loss after normalization by sequence length.
 - Arriola et al. (2025), [Block Diffusion: Interpolating Between Autoregressive and Diffusion Language Models](https://arxiv.org/abs/2503.09573). Autoregressive block scheduling and within-block diffusion.
 - Liu et al. (2025), [TiDAR: Think in Diffusion, Talk in Autoregression](https://arxiv.org/abs/2511.08923). Parallel masked drafting and causal verification in a shared model.
+- DiffusionGemma Team (2026), [DiffusionGemma Technical Report](https://arxiv.org/abs/2608.00146). Warm-starts from Gemma 4, refines 256-token canvases with uniform discrete diffusion, and uses expected embeddings for self-conditioning (Equation 6). Includes entropy-bounded scheduling, sampler distillation and reinforcement learning.
 - Washbourne et al. (2026), [ZAYA1.5-8B-Diffusion: Fast Agentic Diffusion](https://www.zyphra.com/our-work/zaya1.5-8b-diffusion). A self-speculative decoder with a shared masked draft canvas, autoregressive verification and a small Markov head for local dependencies.
 - Drozdova et al. (2026), [Diffusion as a Training Curriculum for Timestep-Free Iterative Reasoning](https://arxiv.org/abs/2609.01449). Persistent denoiser state and shared iterative updates. The recurrent mixer in this reference is instead recomputed on every pass.
 

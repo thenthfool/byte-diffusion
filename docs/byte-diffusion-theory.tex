@@ -500,7 +500,11 @@ To make this a principled diffusion model, specify a noisy probability path whos
 
 The sampler also needs to define a joint process across positions. In the AA/BB experiment, independent uniform beliefs for both bytes can remain at 50/50 under a deterministic marginal-refinement rule. Valid generation requires coordinating the choices. A stochastic reverse process addresses this by progressively refining a realized belief state. \href{https://arxiv.org/abs/2402.05841}{Dirichlet Flow Matching} uses continuous paths on the probability simplex, and \href{https://arxiv.org/abs/2609.35553}{Simplex Diffusion Models} provides a framework with analytic reverse bridges and categorical cross-entropy training.
 
-The small alphabet here makes the expected-embedding multiplication over 256 categories practical to study. Comparing hard masks, soft self-conditioned masks and simplex diffusion with the same byte architecture would isolate the effect of carrying uncertainty between denoising steps. This is a prospective experiment.
+\subsection{A bridge through self-conditioning}
+
+\href{https://arxiv.org/abs/2608.00146}{DiffusionGemma} uses a discrete uniform-noise canvas and retains a separate continuous signal $z=\mathrm{FFW}(qE)$, where $q$ is the previous clean-token prediction (Equation 6). Earlier token guesses can be revised within a canvas. A byte-level variant could first add this self-conditioning signal, then move to a full simplex state using the Dirichlet forward path and reverse bridge from Simplex Diffusion Models.
+
+The small alphabet makes the expected-embedding multiplication over 256 categories practical to study. Compare hard masks, self-conditioned discrete noise and simplex diffusion using the same hierarchy and feature widths, accounting for extra conditioning parameters and denoiser evaluations. Measure exact and diverse valid completions on AA/BB, longer cross-patch copying and structured records, with given bytes held fixed. This is a prospective experiment.
 
 \clearpage
 \section*{Bibliography}
@@ -560,6 +564,7 @@ The small alphabet here makes the expected-embedding multiplication over 256 cat
 \begin{enumerate}
 \setlength{\itemsep}{1.5pt}
 \item Liu et al. (2025), \href{https://arxiv.org/abs/2511.08923}{TiDAR: Think in Diffusion, Talk in Autoregression}. Parallel masked drafts with causal verification.
+\item DiffusionGemma Team (2026), \href{https://arxiv.org/abs/2608.00146}{DiffusionGemma Technical Report}. Revisable uniform discrete diffusion, continuous self-conditioning, and entropy-bounded scheduling.
 \item Washbourne et al. (2026), \href{https://www.zyphra.com/our-work/zaya1.5-8b-diffusion}{ZAYA1.5-8B-Diffusion: Fast Agentic Diffusion}. A shared draft canvas and a small Markov head for local dependencies.
 \end{enumerate}
 }
