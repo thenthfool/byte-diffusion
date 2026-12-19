@@ -216,7 +216,9 @@ M\sim\mathrm{Uniform}\{S\subseteq [T]:\,|S|=k\}}}
 
 This equality holds for any time-independent categorical predictor. The empty mask set makes zero contribution to Equation~\ref{eq:continuous}; Equation~\ref{eq:discrete} samples only nonempty sets. No reciprocal noise-time factor is needed in the implementation.
 
-For a batch, compute the mean loss per hidden byte in each example and then average these per-example losses. This is exactly \texttt{diffusion\_loss()}. Related formulations include \href{https://arxiv.org/abs/2406.03736}{RADD} and Equation 6 in \href{https://arxiv.org/abs/2502.09992}{LLaDA}, which uses uniform mask counts for likelihood estimation before length normalization.
+For a batch, compute the mean loss per hidden byte in each example and average the rows. Our loss and random-order sampler correspond to Algorithms 1 and 2 of \href{https://arxiv.org/abs/2406.03736}{RADD}, with per-byte normalization. Equation 6 of \href{https://arxiv.org/abs/2502.09992}{LLaDA} also uses uniform mask counts for likelihood estimation.
+
+The state remains categorical even though mask time is continuous. Section~\ref{sec:soft} sketches a continuous-valued extension.
 
 \clearpage
 \section{From eight bytes to two patches}
@@ -248,6 +250,10 @@ Decode & $8\times256$ & Local pair attention, layer norm and Linear $32\to256$ s
 The intermediate latent at two-byte resolution is a learned vector representing two adjacent input features. It might summarize some information from one visible byte and the fact that its neighbor is masked. Packing creates one vector for each patch. The mixer transforms all of those vectors together. Unpacking and expansion send this contextual information back to the original positions, where the previously saved features are added.
 
 For general patch size $P=2^L$, level $\ell$ covers groups of $2^\ell$ bytes. The length is padded to $\widetilde T=P\lceil T/P\rceil$ using MASK, so the coarse sequence has $J=\lceil T/P\rceil$ vectors. Crop the final logits to the original length $T$. The actual implementation flattens the batch and patch indices for local operations. Read the next two pages with the \href{https://github.com/thenthfool/byte-diffusion/blob/main/figures/architecture-blueprint.pdf}{tensor-flow blueprint} open for exact dimensions and equations.
+
+\subsection{Related architectures}
+
+\href{https://arxiv.org/abs/2605.12928}{The Efficiency Gap in Byte Modeling} studies masked diffusion with full byte attention. \href{https://github.com/Fury7425/Yeoubi}{Yeoubi} is related experimental code with four-byte patches and bidirectional global processing. \href{https://arxiv.org/abs/2605.08044}{Fast BLT} combines dynamic byte patches with block diffusion in the local decoder. \href{https://arxiv.org/abs/2506.14761}{Autoregressive U-Nets} uses a causal byte hierarchy. The present reference combines fixed dyadic grouping, additive skips, and masked reconstruction throughout the network in a compact implementation.
 
 \clearpage
 \section{Encoder and latent mixer}
@@ -385,6 +391,8 @@ Try \texttt{--patch-size 1} to eliminate compression, \texttt{--patch-size 8} fo
 
 \href{https://arxiv.org/abs/2502.09992}{LLaDA} trains a large bidirectional mask predictor from scratch. \href{https://arxiv.org/abs/2511.08923}{TiDAR} and \href{https://www.zyphra.com/our-work/zaya1.5-8b-diffusion}{ZAYA1.5-8B-Diffusion} use the same model to make parallel drafts and carry out causal verification. ZAYA adds a small Markov head that conditions a drafted token on its predecessor. Its output follows the autoregressive verifier's distribution. These hybrids illustrate one path to managing the dependence problem from Section 3 in fast decoding.
 
+{\small For examples of readable small implementations, see Niall T. L.'s \href{https://nialltl.neocities.org/articles/mpm_guide}{MPM guide}, and Karpathy's \href{https://github.com/karpathy/nanogpt}{nanoGPT}, \href{https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95}{microgpt}, and \href{https://github.com/karpathy/micrograd}{micrograd}.}\par
+
 \clearpage
 \section{Experiments with structured byte streams}
 
@@ -475,6 +483,26 @@ Discretized distances are invariant to global rotations and translations, though
 Related approaches include \href{https://arxiv.org/abs/2603.01780}{D3LM} for masked DNA sequence modeling, \href{https://arxiv.org/abs/2410.13782}{DPLM-2} for protein sequence and discretized structure, and \href{https://arxiv.org/abs/2401.06151}{MMDiff} and \href{https://openreview.net/pdf?id=cpc63YrVWN}{Li et al.} for joint sequence and geometric diffusion on nucleic acids. \href{https://arxiv.org/abs/2405.18768}{RNAFlow} uses flow matching for RNA sequence and structure. These studies motivate examining which geometric encodings and corruption regimes work with a plain byte denoiser. This application of the reference is untested. A folding benchmark would need held-out structural families, structural accuracy measures, geometry validity checks and comparisons against geometry-aware baselines.
 
 \clearpage
+\section{A continuous state at each byte}
+\label{sec:soft}
+
+The time $t$ above varies continuously, while each corrupted byte is a discrete state. We could instead retain a distribution $q_i$ over the 256 byte values and a mask weight $m_i\in[0,1]$. With embedding vectors $E_b$, feed the same hierarchy the expected embedding
+\[
+h_i=m_i E_{\mathrm{MASK}}+(1-m_i)\sum_{b=0}^{255}q_i(b)E_b.
+\]
+\href{https://arxiv.org/abs/2510.17206}{Soft-Masked Diffusion Language Models} blends masks with prior predictions. \href{https://arxiv.org/abs/2609.35553}{Simplex Diffusion Models} defines stochastic Dirichlet paths over categorical beliefs, using expected embeddings. Such a continuous state extension needs its own corruption and reverse process; the uniform mask-count identity applies to the discrete absorbing process.
+
+\subsection{A new inference and training problem}
+
+If $m_i=1$, the state is completely masked. For a supplied byte, take $m_i=0$ and $q_i$ to be its one-hot vector. Other combinations encode partial evidence. The embedding becomes a matrix multiplication over a distribution, and the rest of the hierarchy can be reused. Retain the probability vector as sampler state because the 32-dimensional expected embedding is a lossy projection of a general 256-way distribution.
+
+To make this a principled diffusion model, specify a noisy probability path whose states overlap for different clean bytes. If the forward state simply interpolates the true one-hot byte toward MASK, its nonzero clean component can leak the target identity. A suitable stochastic simplex path instead allows uncertainty about the original byte, so the categorical clean-state prediction can still be learned from data.
+
+The sampler also needs to define a joint process across positions. In the AA/BB experiment, independent uniform beliefs for both bytes can remain at 50/50 under a deterministic marginal-refinement rule. Valid generation requires coordinating the choices. A stochastic reverse process addresses this by progressively refining a realized belief state. \href{https://arxiv.org/abs/2402.05841}{Dirichlet Flow Matching} uses continuous paths on the probability simplex, and \href{https://arxiv.org/abs/2609.35553}{Simplex Diffusion Models} provides a framework with analytic reverse bridges and categorical cross-entropy training.
+
+The small alphabet here makes the expected-embedding multiplication over 256 categories practical to study. Comparing hard masks, soft self-conditioned masks and simplex diffusion with the same byte architecture would isolate the effect of carrying uncertainty between denoising steps. This is a prospective experiment.
+
+\clearpage
 \section*{Bibliography}
 \addcontentsline{toc}{section}{Bibliography}
 
@@ -492,6 +520,7 @@ Related approaches include \href{https://arxiv.org/abs/2603.01780}{D3LM} for mas
 \item Lou et al. (2023), \href{https://arxiv.org/abs/2310.16834}{Discrete Diffusion Modeling by Estimating the Ratios of the Data Distribution}. Score entropy and discrete probability ratios (SEDD).
 \item Ou et al. (2024), \href{https://arxiv.org/abs/2406.03736}{Your Absorbing Discrete Diffusion Secretly Models the Conditional Distributions of Clean Data}. Time-independent conditional prediction (RADD).
 \item Sahoo et al. (2024), \href{https://arxiv.org/abs/2406.07524}{Simple and Effective Masked Diffusion Language Models}. A simplified absorbing-mask language objective (MDLM).
+\item Nie et al. (2024), \href{https://arxiv.org/abs/2410.18514}{Scaling up Masked Diffusion Models on Text}. Compute-matched scaling comparisons.
 \item Nie et al. (2025), \href{https://arxiv.org/abs/2502.09992}{Large Language Diffusion Models}. Scaling masked diffusion (LLaDA). Equation 6 uses a uniform mask count.
 \item Arriola et al. (2025), \href{https://arxiv.org/abs/2503.09573}{Block Diffusion: Interpolating Between Autoregressive and Diffusion Language Models}. Autoregressive block scheduling and within-block diffusion.
 \item Drozdova et al. (2026), \href{https://arxiv.org/abs/2609.01449}{Diffusion as a Training Curriculum for Timestep-Free Iterative Reasoning}. Persistent denoiser state and shared iterative updates. The recurrent mixer in this reference is instead recomputed on every pass.
@@ -515,6 +544,16 @@ Related approaches include \href{https://arxiv.org/abs/2603.01780}{D3LM} for mas
 
 \clearpage
 \section*{Bibliography continued}
+
+\subsection{Continuous state for categorical data}
+{\small
+\begin{enumerate}
+\setlength{\itemsep}{1.5pt}
+\item Stark et al. (2024), \href{https://arxiv.org/abs/2402.05841}{Dirichlet Flow Matching with Applications to DNA Sequence Design}. Continuous categorical probability paths.
+\item Hersche et al. (2025), \href{https://arxiv.org/abs/2510.17206}{Soft-Masked Diffusion Language Models}. Mask and prediction embeddings blended across iterations.
+\item Deschenaux et al. (2026), \href{https://arxiv.org/abs/2609.35553}{Simplex Diffusion Models}. Continuous categorical beliefs with Dirichlet transitions.
+\end{enumerate}
+}
 
 \subsection{Hybrid diffusion and autoregressive decoding}
 {\small
@@ -551,15 +590,6 @@ Related approaches include \href{https://arxiv.org/abs/2603.01780}{D3LM} for mas
 \item Hu et al. (2021), \href{https://arxiv.org/abs/2106.09685}{LoRA: Low-Rank Adaptation of Large Language Models}. Parameter-efficient weight updates.
 \item Constructor, \href{https://constructoragi.com/cla-1}{CLA-1}. An architecture note on continual learning with recurrence.
 \end{enumerate}
-}
-
-\subsection{Small reference implementations and teaching guides}
-{\small
-\begin{itemize}
-\setlength{\itemsep}{1.5pt}
-\item Niall T. L., \href{https://nialltl.neocities.org/articles/mpm_guide}{Notes and examples for the material point method}.
-\item Andrej Karpathy, \href{https://github.com/karpathy/nanogpt}{nanoGPT}, \href{https://gist.github.com/karpathy/8627fe009c40f57531cb18360106ce95}{microgpt}, and \href{https://github.com/karpathy/micrograd}{micrograd}.
-\end{itemize}
 }
 
 \clearpage

@@ -120,3 +120,19 @@ Related work already establishes several parts of this idea. [D3LM](https://arxi
 
 An evaluation would compare structure completion quality on held-out structural families with sequence-only and geometry-aware models, using aligned coordinate error, local distance agreement, and geometric validity alongside masked-byte error. Cross-modal completion has been tested here on synthetic images and captions. Molecular structure prediction remains an untested application of this implementation.
 
+### Continuous-valued byte beliefs
+
+The implemented absorbing process has a continuous noise time $t$ and a discrete state at each byte. The probability of masking a byte can range continuously between 0 and 1. RADD proves that the time variable can be integrated out, giving the uniform-mask-count loss used here. A sampled position still contains one of 256 byte values or MASK. [GenMD4](https://arxiv.org/abs/2406.04329) further allows the masking schedule to depend on the clean category, with a revised variational objective.
+
+A different model could carry a probability vector $q_i\in\Delta^{255}$ for each byte. A soft-mask input embedding with mask mass $m_i\in[0,1]$ would be
+
+```math
+h_i=m_i E_{\mathrm{MASK}}+(1-m_i)\sum_{b=0}^{255}q_i(b)E_b.
+```
+
+A completely unknown byte has $m_i=1$. A supplied byte has $m_i=0$ and a point-mass distribution at its observed value. Intermediate states can preserve uncertainty about several byte values. The hierarchical encoder, latent mixer and decoder can consume these expected embeddings in place of integer embedding lookups. The soft state could also be expressed directly as a distribution on the 257-symbol simplex. Keep the probability vector itself as sampler state, since a 32-dimensional expected embedding is a lossy projection of a general 256-way distribution.
+
+A meaningful corruption distribution is essential. Simply blending a clean byte's exact one-hot vector with the mask embedding can reveal its identity through the mixture, however small the clean contribution. A deterministic update that averages the old belief $q_i$ with the new model prediction can leave the intended joint distribution undetermined. In the `AA`/`BB` experiment, symmetric independent 50/50 beliefs may stay ambiguous indefinitely. A stochastic probability path or another mechanism for coordinating decisions supplies the needed semantics.
+
+[Soft-Masked Diffusion Language Models](https://arxiv.org/abs/2510.17206) blends mask embeddings with earlier model predictions. [Simplex Diffusion Models](https://arxiv.org/abs/2609.35553) defines a stochastic Dirichlet path on categorical belief vectors and explicitly uses expected token embeddings. [Dirichlet Flow Matching](https://arxiv.org/abs/2402.05841) provides a related continuous probability-space formulation, applied to DNA sequences. [CoBit](https://arxiv.org/abs/2605.07013) instead operates on noisy analog binary encodings of semantic tokens. A 256-byte alphabet makes probability-vector inputs relatively inexpensive compared with the large vocabularies of subword models. These are candidate extensions to the hard-mask reference, requiring a corresponding training rule and sampler.
+

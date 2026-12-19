@@ -14,11 +14,21 @@
 - Lou et al. (2023), [Discrete Diffusion Modeling by Estimating the Ratios of the Data Distribution](https://arxiv.org/abs/2310.16834). Score entropy and discrete probability ratios (SEDD).
 - Ou et al. (2024), [Your Absorbing Discrete Diffusion Secretly Models the Conditional Distributions of Clean Data](https://arxiv.org/abs/2406.03736). Time-independent conditional prediction (RADD).
 - Sahoo et al. (2024), [Simple and Effective Masked Diffusion Language Models](https://arxiv.org/abs/2406.07524). A simplified absorbing-mask language objective (MDLM).
+- Shi et al. (2024), [Simplified and Generalized Masked Diffusion for Discrete Data](https://arxiv.org/abs/2406.04329). A continuous-time cross-entropy objective and learnable state-dependent masking schedules (MD4 and GenMD4).
+- Nie et al. (2024), [Scaling up Masked Diffusion Models on Text](https://arxiv.org/abs/2410.18514). Compute-matched scaling comparisons of masked and autoregressive language modeling.
 - Nie et al. (2025), [Large Language Diffusion Models](https://arxiv.org/abs/2502.09992). Scaling masked diffusion language models (LLaDA). Equation 6 gives the uniform-mask-count likelihood estimator, corresponding to this reference's loss after normalization by sequence length.
 - Arriola et al. (2025), [Block Diffusion: Interpolating Between Autoregressive and Diffusion Language Models](https://arxiv.org/abs/2503.09573). Autoregressive block scheduling and within-block diffusion.
 - Liu et al. (2025), [TiDAR: Think in Diffusion, Talk in Autoregression](https://arxiv.org/abs/2511.08923). Parallel masked drafting and causal verification in a shared model.
 - Washbourne et al. (2026), [ZAYA1.5-8B-Diffusion: Fast Agentic Diffusion](https://www.zyphra.com/our-work/zaya1.5-8b-diffusion). A self-speculative decoder with a shared masked draft canvas, autoregressive verification and a small Markov head for local dependencies.
 - Drozdova et al. (2026), [Diffusion as a Training Curriculum for Timestep-Free Iterative Reasoning](https://arxiv.org/abs/2609.01449). Persistent denoiser state and shared iterative updates. The recurrent mixer in this reference is instead recomputed on every pass.
+
+### Continuous state spaces for categorical data
+
+- Chen et al. (2023), [A Cheaper and Better Diffusion Language Model with Soft-Masked Noise](https://arxiv.org/abs/2304.04746). Continuous text corruption and categorical prediction.
+- Stark et al. (2024), [Dirichlet Flow Matching with Applications to DNA Sequence Design](https://arxiv.org/abs/2402.05841). Flow matching on the probability simplex.
+- Hersche et al. (2025), [Soft-Masked Diffusion Language Models](https://arxiv.org/abs/2510.17206). Carries uncertainty across masked denoising steps by blending mask and predicted token embeddings.
+- Batzolis et al. (2026), [Towards Closing the Autoregressive Gap in Language Modeling via Entropy-Gated Continuous Bitstream Diffusion](https://arxiv.org/abs/2605.07013). Gaussian diffusion over analog bit encodings of semantic tokens.
+- Deschenaux et al. (2026), [Simplex Diffusion Models](https://arxiv.org/abs/2609.35553). Dirichlet probability paths with stochastic reverse transitions, expected embeddings and categorical cross-entropy.
 
 ### Raw bytes and multiscale networks
 
@@ -27,8 +37,11 @@
 - Horton et al. (2023), [Bytes Are All You Need](https://arxiv.org/abs/2306.00238). Learning across raw file formats.
 - Gu and Dao (2023), [Mamba: Linear-Time Sequence Modeling with Selective State Spaces](https://arxiv.org/abs/2312.00752). A linear-time alternative to attention for global sequence mixing.
 - Pagnoni et al. (2024), [Byte Latent Transformer: Patches Scale Better Than Tokens](https://arxiv.org/abs/2412.09871). Dynamic byte patches and local/global processing.
+- Videau et al. (2025), [From Bytes to Ideas: Language Modeling with Autoregressive U-Nets](https://arxiv.org/abs/2506.14761). Causal byte-level hierarchy with multiscale pooling and upsampling.
+- Rozental (2026), [Zonkey: A Hierarchical Diffusion Language Model with Differentiable Tokenization and Probabilistic Attention](https://arxiv.org/abs/2601.21768). Character-level hierarchical latent diffusion, differentiable segmentation and probabilistic existence weights.
 - Kallini et al. (2026), [Fast Byte Latent Transformer](https://arxiv.org/abs/2605.08044). BLT-D and faster byte generation through an auxiliary block-diffusion objective.
 - Lee et al. (2026), [The Efficiency Gap in Byte Modeling](https://arxiv.org/abs/2605.12928). Compute-matched comparisons of byte and token language models with autoregressive and masked-diffusion objectives.
+- [Yeoubi](https://github.com/Fury7425/Yeoubi) (2026, experimental repository). Absorbing-mask diffusion over UTF-8 bytes, four-byte patches and a timestep-conditioned recurrent-depth bidirectional Transformer. Its stated large-scale targets are planning estimates.
 
 ### Molecular sequences and structure
 
